@@ -44,6 +44,8 @@ except ImportError:  # Direct script execution from black_box_mlp/.
 def _parse_args():
     parser = argparse.ArgumentParser()
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--subset-seed", type=int, default=42,
+                        help="seed of the nested training subsets (kept fixed across training seeds)")
     parser.add_argument("--fractions", type=float, nargs="+", default=[0.1, 0.3, 0.5, 1.0])
     parser.add_argument("--epochs", type=int, default=120)
     parser.add_argument("--patience", type=int, default=15)
@@ -179,7 +181,9 @@ def run_experiments(args):
 
     # The subsets are nested: the 10% rows are also present in 30%, 50%, and
     # 100%. This makes the data-efficiency comparison less seed-dependent.
-    subset_rng = np.random.default_rng(args.seed)
+    # The subset seed is separate from the training seed, so a second training
+    # seed sees exactly the same rows.
+    subset_rng = np.random.default_rng(args.subset_seed)
     nested_order = subset_rng.permutation(total_training_samples)
     stats_for_checkpoint = {
         key: np.asarray(stats[key]).tolist()
@@ -233,6 +237,7 @@ def run_experiments(args):
         )
         run_config = {
             "seed": args.seed,
+            "subset_seed": args.subset_seed,
             "fraction": fraction,
             "training_samples": n_train,
             "total_training_samples": total_training_samples,

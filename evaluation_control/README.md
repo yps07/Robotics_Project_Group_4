@@ -129,6 +129,15 @@ fraction.
   abscissa of that sampled closed loop, which is why the experiment is the decisive check
   (the same sampled-data effect as in §4).
 
+### Energy drift (`energy_drift.py`)
+
+For unforced, undamped motion (`τ = 0`, `D = 0`) the energy
+`E = ½ q̇ᵀM(q)q̇ + V(q)` is constant. Both models are made undamped (the analytical arm's
+damping is zeroed, DeLaN's learned damping is driven to zero) and integrated with RK4 at
+1 ms for 5 s from 8 states of the test split. The analytical model, integrated the same way,
+measures the integrator floor. The MLP has no energy function, so the study does not apply
+to it.
+
 ## 6. Results
 
 The full tables are in [`results/summary.md`](results/summary.md).
@@ -200,6 +209,17 @@ All runs use seed 42 checkpoints and the 100 % models unless a fraction is given
 - Classic CT with the exact model does not settle within 6 s (514 % overshoot): the same sampled-data failure as in tracking.
 - Near the joint limits the MLP computed torque degrades to 5.4e-2 rad with 97 % overshoot, while DeLaN stays at 7.5e-3 rad.
 
+**Energy drift** (`energy_drift.csv`, `energy_drift.png`; undamped, unforced, 5 s, RK4 at 1 ms): median relative drift over 8 states is 1.7e-10 for DeLaN and 1.6e-6 for the analytical model. Both are integrator artefacts (the continuous-time energy of both is conserved by construction); the analytical model drifts more because its true wrist inertia makes the dynamics far stiffer, so RK4's truncation error is larger.
+
+**Second seed** (`seed_variance.csv`). The MLP and DeLaN were retrained with seed 7 on the same subsets (subset seed 42) and scored with the same code:
+
+| Model | one-step test (N·m), 42 / 7 | one-step OOD (N·m), 42 / 7 | tracking main (rad), 42 / 7 |
+|---|---|---|---|
+| DeLaN@100% | 0.0147 / 0.0119 | 0.0250 / 0.0316 | 3.7e-3 / 3.6e-3 |
+| MLP@100% | 0.0440 / 0.0577 | 0.450 / 0.461 | 5.3e-3 / 2.6e-2 |
+
+DeLaN's one-step error stays in 0.011–0.032 N·m over all fractions and both splits, and its tracking in 3.6–3.7e-3 rad. The MLP moves by 31–71 % in one-step error and 4.8× in tracking, so its in-range control advantage over DeLaN is seed-dependent (1.4× at seed 42, 7× at seed 7), while it remains better than PD (5.1e-2) at both seeds. Rollouts were not repeated for seed 7.
+
 **Data efficiency** (`figures/data_efficiency.png`)
 
 | | 10 % | 30 % | 50 % | 100 % |
@@ -246,7 +266,7 @@ From the repository root, with the project environment:
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-bash evaluation_control/run_all.sh --video          # everything, ~15–20 min on a laptop CPU
+bash evaluation_control/run_all.sh --video          # everything, ~35 min on a laptop CPU
 ```
 
 Individual steps, and the figures each produces in `results/figures/`:
@@ -257,6 +277,8 @@ Individual steps, and the figures each produces in `results/figures/`:
 | `python -m evaluation_control.rollout` (`--quick` for main models only, `--substeps 10` for h = 1 ms) | `rollout_metrics.csv`, `rollout_error_{test,ood}.png`, `rollout_example_{test,ood}.png` |
 | `python -m evaluation_control.tracking_experiment [--video] [--offset 0.1] [--quick]` | `tracking_metrics.csv`, `tracking_summary.csv`, `tracking_rmse.png`, `tracking_traces_*.png`, `tracking_demo.mp4`, `tracking_demo_ood.mp4` |
 | `python -m evaluation_control.regulation_experiment [--quick]` | `regulation_metrics.csv`, `regulation_summary.csv`, `regulation_traces.npz`, `regulation_decay.png`, `regulation_settling.png` |
+| `python -m evaluation_control.energy_drift` | `energy_drift.csv`, `energy_drift_curves.npz`, `energy_drift.png` |
+| `python -m evaluation_control.seed_variance` | `seed_variance.csv` |
 | `python -m evaluation_control.evaluate` | `summary.md`, `one_step_errors.csv`, `mass_matrix_pd.csv`, `timing.csv`, `data_efficiency.png`, `mass_matrix_pd.png` |
 | `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest -q evaluation_control/test_evaluation.py` | 20 tests (below) |
 
@@ -287,6 +309,8 @@ Set `MUJOCO_GL=egl` on a headless Linux machine; `run_all.sh` does this there, w
 | `computed_torque.py` | computed-torque (`sampled`/`classic`) and PD controllers |
 | `tracking_experiment.py` | closed-loop experiments in MuJoCo, metrics, plots, demo video |
 | `regulation_experiment.py` | setpoint regulation: settling, overshoot, steady-state error, decay rate for every controller |
+| `energy_drift.py` | energy drift of the undamped, unforced dynamics (DeLaN vs analytical) |
+| `seed_variance.py` | second-seed comparison of MLP and DeLaN (one-step and 100 % tracking) |
 | `evaluate.py` | combined one-step, rollout, tracking, data-efficiency, mass-matrix and timing tables |
 | `test_evaluation.py` | tests |
 | `run_all.sh` | full pipeline |

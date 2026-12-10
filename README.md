@@ -22,7 +22,7 @@ The question: does building the Lagrangian structure into the network buy anythi
 | Tracking RMSE, 4 OOD trajectories (rad) | 5.9e-3 | 1.0e-2 | **0.20** (PD alone: 0.13) |
 | `M(q)` positive-definite (uniform configs) | 100 % | 100 % | 0.1–1.8 % |
 
-All numbers are for 100 % training data and seed 42 unless a fraction is stated.
+All numbers are for 100 % training data and seed 42 unless a fraction is stated. Seed 7 was also trained for MLP and DeLaN: DeLaN's numbers are stable across seeds, the MLP's tracking is not (5.3e-3 vs 2.6e-2 rad); see §6.9.
 
 ---
 
@@ -35,7 +35,7 @@ All numbers are for 100 % training data and seed 42 unless a fraction is stated.
 5. [Evaluation and control](#5-evaluation-and-control)
 6. [Results and analysis](#6-results-and-analysis)
 7. [Reproducing everything](#7-reproducing-everything)
-8. [Presentation and demo videos](#8-presentation-and-demo-videos)
+8. [Demo videos](#8-demo-videos)
 9. [Limitations](#9-limitations)
 10. [Team and workstreams](#10-team-and-workstreams)
 
@@ -53,8 +53,7 @@ Robotics_Project_Group_4/
 ├── analytical_euler_lagrange/     Workstream B: analytical model + validation
 ├── black_box_mlp/                 Workstream C: MLP baseline (README inside)
 ├── delan/                         Workstream D: Deep Lagrangian Network (README inside)
-├── evaluation_control/            Workstream E: rollouts, computed torque, combined evaluation (README inside)
-└── presentation/                  31-slide deck and its build files
+└── evaluation_control/            Workstream E: rollouts, computed torque, combined evaluation (README inside)
 ```
 
 Each workstream folder is self-contained and has its own results. Later workstreams only *read* earlier ones; nothing in A–D is modified by E.
@@ -72,7 +71,7 @@ Pinned: `dm_control 1.0.52`, `mujoco 4.0.1`, `numpy 2.4.6`, `torch 2.15.0`, `mat
 
 On a machine without a display, set `MUJOCO_GL=egl` for rendering. If a sourced ROS installation injects pytest plugins, prefix pytest with `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`.
 
-Quick check that everything works (35 tests: 15 for DeLaN, 20 for Workstream E):
+Quick check that everything works (39 tests: 19 for DeLaN, 20 for Workstream E):
 
 ```bash
 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest -q evaluation_control delan
@@ -167,6 +166,10 @@ The sampled law exists because the elbow and wrist are damping-dominated (M/D of
 
 **Setpoint regulation** (`regulation_experiment.py`). A constant reference (a fixed target) instead of a trajectory, started from 0.2 and 0.8 rad initial errors, on two in-range targets and one near the joint limits. For every controller it measures the settling time, overshoot, steady-state error and error decay rate (the dominant closed-loop eigenvalue). The stability argument (closed-loop error dynamics, Lyapunov function) is in [evaluation_control/README.md](evaluation_control/README.md) §5.
 
+**Energy drift** (`energy_drift.py`). With damping removed and zero torque, the total energy of a conservative model must stay constant. RK4 at 1 ms for 5 s measures the relative drift of DeLaN and of the analytical model (the integrator floor), as the PDF's "energy drift for unforced, undamped motion" item.
+
+**Second seed** (`seed_variance.py`). The MLP and DeLaN are retrained with seed 7 on the same subsets and scored with the same code, so the headline numbers come with a seed spread rather than a single sample.
+
 **Other metrics.** One-step torque error (recomputed and cross-checked against the CSVs of Members 3 and 4), positive-definiteness and accuracy of `M(q)`, timing, tracking RMSE (overall and per joint), max error, velocity RMSE, torque RMS and saturation, plus the regulation settling time, overshoot, steady-state error and decay rate.
 
 ## 6. Results and analysis
@@ -234,7 +237,7 @@ Baseline controller family (mean RMSE over trajectories, rad; same gains in ever
 - Reference feedforward is the strongest law: 3.7e-4 rad with the exact model, better than sampled computed torque (1.0e-3), because it is evaluated on the smooth reference rather than the measured state. DeLaN is close; the MLP degrades 12× OOD.
 - A 0.1 rad initial error is dominated by the transient for every family (about 1.3e-2 rad with feedforward or computed torque, 5e-2 with pure feedback).
 
-- Computed torque needs only inverse dynamics, so the MLP's inversion problem does not arise. Inside the training range it tracks well (5.3e-3 rad), 10× better than PD.
+- Computed torque needs only inverse dynamics, so the MLP's inversion problem does not arise. Inside the training range it tracks well with seed 42 (5.3e-3 rad, 10× better than PD), but seed 7 gives 2.6e-2 rad (§6.9).
 - Outside the range the MLP degrades **38×** to 0.20 rad, **worse than PD with no model at all**. DeLaN degrades 2.7×, in line with its 1.7× one-step OOD degradation.
 - A 0.1 rad initial error is dominated by the controller's transient (ω_n = 15 rad/s), so all three models are within about 12 % of each other; the model matters most for steady tracking.
 - The actuators did not saturate in any main-set run (saturation fraction 0).
@@ -248,10 +251,10 @@ Fraction of positive-definite matrices, 10 000 uniform configurations within the
 
 | | uniform | test | max asymmetry (relative) | median relative error vs analytical M |
 |---|---|---|---|---|
-| DeLaN (all fractions) | **100 %** | **100 %** | 0 | 0.60–0.64 |
+| DeLaN (8 checkpoints, 2 seeds) | **100 %** | **100 %** | 0 | 0.60–0.64 |
 | MLP, implied `∂τ/∂q̈` | 0.1–1.8 % | 0–10.6 % | about 1.4 | 2.7–3.8 |
 
-DeLaN's 56 000 checked matrices were all positive-definite, Cholesky succeeded on all, and the minimum eigenvalue is 1.3e-3. The MLP has no `M`; its implied `∂τ/∂q̈` is indefinite almost everywhere and strongly non-symmetric. The guarantee is structural, not learned, and it is what makes DeLaN usable as a simulator.
+DeLaN's 112 000 checked matrices (8 checkpoints: 4 fractions × 2 seeds) were all positive-definite, Cholesky succeeded on all, and the minimum eigenvalue is 1.3e-3. The MLP has no `M`; its implied `∂τ/∂q̈` is indefinite almost everywhere and strongly non-symmetric. The guarantee is structural, not learned, and it is what makes DeLaN usable as a simulator.
 
 ### 6.7 Computational cost (single state, CPU)
 
@@ -279,10 +282,25 @@ With a constant target (`evaluation_control/regulation_experiment.py`), every co
 
 All decay rates are positive, so every controller is locally stable at the point. DeLaN is flat across data fractions (0.45 s, 1.7e-3 rad); the MLP improves with data (0.76 → 0.58 s). P and PD leave the same gravity offset (4.5e-3 rad); PI/PID remove it but are 3–6× slower with 5–6 % overshoot. Gravity compensation removes it without slowing the loop. Classic CT with the exact model does not settle within 6 s (514 % overshoot), the same sampled-data failure as in tracking.
 
-### 6.9 Key takeaways
+**Energy drift.** With damping removed and τ = 0, RK4 at 1 ms over 5 s drifts DeLaN's total energy by 1.7e-10 (median over 8 test states; max 5.6e-10), and the analytical model by 1.6e-6. Both drifts are integrator artefacts: the continuous-time energy of both models is conserved by construction. The analytical model drifts more because its true wrist inertia (3e-5) makes the dynamics far stiffer (condition number ~900, vs ~10 for DeLaN's `M`), so the same RK4 step has a larger truncation error. No trajectory blew up.
+
+### 6.9 Second training seed
+
+The MLP and DeLaN were retrained with seed 7 on the same nested subsets (the subset seed stays 42) and scored with the same code. At 100 % data:
+
+| Model | one-step test (N·m), seed 42 / 7 | one-step OOD (N·m), seed 42 / 7 | tracking main (rad), seed 42 / 7 |
+|---|---|---|---|
+| DeLaN | 0.0147 / 0.0119 | 0.0250 / 0.0316 | 3.7e-3 / 3.6e-3 |
+| MLP | 0.0440 / 0.0577 | 0.450 / 0.461 | 5.3e-3 / 2.6e-2 |
+
+- DeLaN is stable across seeds: over all fractions and both splits its one-step error is 0.011–0.032 N·m, and its tracking is 3.6–3.7e-3 rad. Its conclusions do not depend on seed 42.
+- The MLP is not: its test error moves by 31–71 % across fractions, and its 100 % tracking moves 4.8×, from 5.3e-3 to 2.6e-2 rad. Its in-range advantage over DeLaN is therefore seed-dependent (1.4× at seed 42, 7× at seed 7); it stays better than PD (5.1e-2) at both seeds.
+- The structural conclusions are unaffected: the MLP's OOD tracking is 0.20–0.28 rad at both seeds, against 1.0e-2 for DeLaN. Rollouts were not repeated for seed 7.
+
+### 6.10 Key takeaways
 
 1. **Structure makes the learned model usable as a simulator.** DeLaN never diverged (0 of 720 rollouts); the MLP diverged in 31–68 % of in-range and 92–100 % of OOD rollouts.
-2. **Inside the training range, a black box is enough for control.** The MLP's computed-torque tracking is within 1.5× of DeLaN's.
+2. **Inside the training range, a black box is competitive for control, but seed-sensitive.** MLP tracking is 5.3e-3 rad at seed 42 and 2.6e-2 at seed 7, against 3.6–3.7e-3 for DeLaN. It stays better than PD, but is not reliably within 1.5× of DeLaN.
 3. **Outside the range, structure matters.** MLP tracking degrades 38× and falls behind a model-free PD controller; DeLaN degrades 2.7×.
 4. **DeLaN is data-efficient** (flat from 10 %); the MLP is not (19× worse tracking at 10 %).
 5. **Positive-definite `M` is guaranteed for DeLaN, not for the MLP** (100 % vs under 2 % in general).
@@ -308,7 +326,7 @@ python -m black_box_mlp.train_mlp         # 10/30/50/100 % training + test/OOD m
 # Workstream D: DeLaN (about 40 min including the sweep)
 bash delan/run_experiments.sh             # add --skip-tuning to skip the sweep
 
-# Workstream E: rollouts, tracking, regulation, combined evaluation (about 20 min)
+# Workstream E: rollouts, tracking, regulation, energy drift, seeds, evaluation (about 35 min)
 bash evaluation_control/run_all.sh --video
 ```
 
@@ -320,21 +338,22 @@ Each workstream's own README lists its individual steps and outputs. The Workstr
 | `python -m evaluation_control.rollout` (`--quick`, `--substeps 10`) | `rollout_metrics.csv`, `rollout_error_{test,ood}.png`, `rollout_example_*.png` |
 | `python -m evaluation_control.tracking_experiment` (`--video`, `--offset 0.1`, `--quick`) | `tracking_metrics.csv`, `tracking_summary.csv`, `tracking_rmse.png`, `tracking_traces_*.png`, demo videos |
 | `python -m evaluation_control.regulation_experiment` (`--quick`) | `regulation_metrics.csv`, `regulation_summary.csv`, `regulation_traces.npz`, `regulation_decay.png`, `regulation_settling.png` |
+| `python -m evaluation_control.energy_drift` | `energy_drift.csv`, `energy_drift_curves.npz`, `energy_drift.png` |
+| `python -m evaluation_control.seed_variance` | `seed_variance.csv` (needs the seed-7 checkpoints) |
 | `python -m evaluation_control.evaluate` | `summary.md`, `one_step_errors.csv`, `mass_matrix_pd.csv`, `timing.csv`, `data_efficiency.png`, `mass_matrix_pd.png` |
 
-Everything is seeded (data 42, rollout ground truth 5150/6160, trajectories 2026, models 42), so a rerun reproduces the reported numbers. Checkpoints for all models are included in the repository folders, so Workstream E can be re-run without retraining.
+Everything is seeded (data 42, rollout ground truth 5150/6160, trajectories 2026, model seeds 42 and 7), so a rerun reproduces the reported numbers. Checkpoints for all models are included in the repository folders, so Workstream E can be re-run without retraining.
 
-## 8. Presentation and demo videos
+## 8. Demo videos
 
-- **Slides:** `presentation/Group4_DeLaN_Project.pptx`, 31 slides in four parts (the project, the five-step methodology with results per step, results side by side, final thoughts), with native charts, codebase plots, speaker notes and an embedded tracking video. `presentation/build_deck.js` rebuilds it (requires Node and `pptxgenjs`, not installed in the repo). The deck was checked by a validator and a custom renderer, not opened in PowerPoint itself.
 - **Demo videos:** `evaluation_control/results/tracking_demo.mp4` (main trajectory) and `tracking_demo_ood.mp4` (OOD trajectory) show the analytical, MLP and DeLaN controllers tracking the same reference in MuJoCo.
 
 ## 9. Limitations
 
-- **Single seed (42).** No variance across training seeds, so small differences (e.g. DeLaN 3.5e-3 vs 3.7e-3) are not significant.
+- **Two training seeds (42 and 7)** for the MLP and DeLaN at all fractions; tracking was repeated only at 100 % for seed 7. Differences within the seed spread are not significant: DeLaN's tracking is 3.6–3.7e-3 rad, while the MLP's is 5.3e-3 to 2.6e-2 (§6.9).
 - **Flat data-efficiency curve** for DeLaN is partly an artefact of the subsets containing all 40 episodes (§6.2).
 - **Contact-free arm only.** The gripper and ball are removed, so grasping dynamics are not covered. Rollout windows exclude joint-limit contact, which no model represents.
-- **No energy-drift study** for DeLaN rollouts, and no noisy-measurement experiment (the dataset has no measurement noise; accelerations are exact).
+- **Energy drift** is measured only for the undamped, unforced dynamics over 5 s with RK4 (§6.8); there is no noisy-measurement experiment (the dataset has no measurement noise; accelerations are exact).
 - **Rollout integrator** is h = 10 ms implicit Euler, which sets a floor of about 1e-3 rad at 2 s. With h = 1 ms (`--substeps 10`) the floor is about 2e-5 rad, but the MLP then diverges at the first substep after each torque change, since it is asked for wrist accelerations of 1e3–1e4 rad/s² that the 10 ms-sampled data never contain.
 - **Comparison is one MLP architecture** chosen by a modest sweep; a much larger or differently regularised MLP might narrow the gap, though it would still lack the structural `M`.
 - **Numbers vary with the machine** only for timings; accuracy results are deterministic given the seeds.
@@ -347,6 +366,6 @@ Everything is seeded (data 42, rollout ground truth 5150/6160, trajectories 2026
 | 2 | B: analytical Euler–Lagrange model | `analytical_euler_lagrange/` |
 | 3 | C: black-box MLP baseline | `black_box_mlp/` |
 | 4 | D: Deep Lagrangian Network | `delan/` |
-| 5 | E: rollouts, computed-torque control, combined evaluation | `evaluation_control/`, `presentation/` |
+| 5 | E: rollouts, computed-torque control, combined evaluation | `evaluation_control/` |
 
 Per-workstream detail: [black_box_mlp/README.md](black_box_mlp/README.md) · [delan/README.md](delan/README.md) · [evaluation_control/README.md](evaluation_control/README.md).

@@ -28,7 +28,7 @@ A physics-informed inverse-dynamics model for the 4 arm joints of the `dm_contro
 | | Setting |
 |---|---|
 | Training subsets | nested 10 / 30 / 50 / 100 % = 2000 / 6000 / 10000 / 20000 rows, `default_rng(42).permutation(20000)[:ceil(f·N)]`: **the same rows as `black_box_mlp/train_mlp.py`** (checked by `test_delan.py::test_subsets_identical_to_mlp_and_nested`) |
-| Seed | 42, the same as the MLP |
+| Seed | 42, the same as the MLP (a second seed, 7, was trained for the variance check in §4.5) |
 | Early stopping and model selection | `val.npz` only |
 | Hyper-parameter sweep | 30 % subset, seed 42, ranked by val loss (`tune_delan.py`, same protocol as `tune_mlp.py`) |
 | Final evaluation | `test.npz` and `ood.npz`, never used for any decision |
@@ -83,7 +83,7 @@ Learned damping at 100 % is [1.999, 1.500, 1.000, 0.500], against the true [2, 1
 
 ### 4.3 Positive-definiteness (`test_spd.py`, `spd_results.csv`)
 
-`M = LLᵀ + εI` is SPD by construction; this is a numerical sanity check of that structural guarantee. Each of the 4 checkpoints was evaluated on test, OOD and 10 000 uniform configurations inside the joint limits: 56 000 mass matrices in total. **100 % were positive-definite, with 100 % Cholesky success and exact symmetry.** The minimum eigenvalue is 1.3e-3, and the maximum condition number is 14 (the true M has a condition number of about 900).
+`M = LLᵀ + εI` is SPD by construction; this is a numerical sanity check of that structural guarantee. Each of the 8 checkpoints (4 fractions × 2 seeds) was evaluated on test, OOD and 10 000 uniform configurations inside the joint limits: 112 000 mass matrices in total. **100 % were positive-definite, with 100 % Cholesky success and exact symmetry.** The minimum eigenvalue is 1.3e-3, and the maximum condition number is 14 (the true M has a condition number of about 900).
 
 ### 4.4 Ablation: no damping term (`ablation.csv`, 100 % data)
 
@@ -93,6 +93,19 @@ Learned damping at 100 % is [1.999, 1.500, 1.000, 0.500], against the true [2, 1
 | DeLaN without D | 0.94 | 1.49 | 0.14 | 3.08 |
 
 A purely conservative Lagrangian can't fit the data at all. The damping term is essential, not a tuning detail.
+
+### 4.5 Second seed (`../evaluation_control/results/seed_variance.csv`)
+
+The model was retrained with seed 7 on the same nested subsets. One-step RMSE (N·m), seed 42 / 7:
+
+| Data | test | OOD |
+|---|---|---|
+| 10 % | 0.0144 / 0.0109 | 0.0261 / 0.0269 |
+| 30 % | 0.0140 / 0.0112 | 0.0249 / 0.0280 |
+| 50 % | 0.0140 / 0.0113 | 0.0259 / 0.0268 |
+| 100 % | 0.0147 / 0.0119 | 0.0250 / 0.0316 |
+
+Computed-torque tracking at 100 % is 3.72e-3 / 3.56e-3 rad on the main trajectories and 1.02e-2 / 9.78e-3 on OOD. The seed moves the test error by at most 20 % and does not change any conclusion; the MLP's spread across the same seeds is several times larger (`evaluation_control/results/seed_variance.csv`).
 
 ## 5. Interpretation
 
@@ -121,7 +134,7 @@ A purely conservative Lagrangian can't fit the data at all. The damping term is 
 | `test_spd.py` | SPD tests (pytest) and SPD report (script) |
 | `test_delan.py` | correctness tests: EL formula vs analytical model, autograd vs finite differences, `Ṁ−2C` skew-symmetry, energy conservation, forward/inverse round trip, subset identity with the MLP, official splits only |
 | `run_experiments.sh` | full pipeline |
-| `checkpoints/` | `delan_f{0.1,0.3,0.5,1.0}_s42.pt`, `ablation/`, `tuning/` |
+| `checkpoints/` | `delan_f{0.1,0.3,0.5,1.0}_s{42,7}.pt`, `ablation/`, `tuning/` |
 | `runs/` | per-run logs, TensorBoard events, history JSON |
 | `results/` | CSV tables and PNG plots listed above |
 
@@ -133,8 +146,9 @@ From `delan/` (CPU is enough; about 40 min including the sweep):
 bash run_experiments.sh                    # sweep, then 4 fractions + ablation, tests, SPD, evaluation
 bash run_experiments.sh --skip-tuning      # same, without the 16-config sweep
 python train_delan.py --fraction 0.1       # a single run
+python train_delan.py --fraction 1.0 --seed 7   # second seed (any fraction)
 python evaluate_delan.py
-PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 pytest -q test_delan.py test_spd.py   # 15 tests
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 pytest -q test_delan.py test_spd.py   # 19 tests
 ```
 
 Set `PY=/path/to/python` for `run_experiments.sh` if `python` isn't the project environment. `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1` is needed only when a sourced ROS installation injects pytest plugins.

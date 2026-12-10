@@ -23,7 +23,7 @@ RESULTS_DIR = os.path.join(HERE, "results")
 
 FRACTIONS = [0.1, 0.3, 0.5, 1.0]
 SUBSET_SEED = 42             # identical to black_box_mlp (train_mlp.py / tune_mlp.py --seed 42)
-SEEDS = [42]                 # same single seed as the MLP
+SEEDS = [42]                 # main seed; seed 7 was also trained for the variance check (README 4.5)
 JOINTS = ["arm_root", "arm_shoulder", "arm_elbow", "arm_wrist"]
 SPLITS = ("train", "val", "test", "ood")
 

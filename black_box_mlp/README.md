@@ -39,6 +39,7 @@ To invoke a script directly, use `python black_box_mlp/train_mlp.py` or
 - `train_mlp.py`: data-efficiency training and test/OOD evaluation.
 - `checkpoints/`: best and last checkpoint for each data fraction.
 - `results/`: sweep, per-epoch logs, configurations, metrics, and plots.
+- `checkpoints_seed7/`, `results_seed7/`: the second-seed run (same subsets, training seed 7).
 
 The MLP receives 13 normalized features: `sin(q_root)`, `cos(q_root)`, the
 other three positions, four velocities, and four accelerations. Its four
@@ -50,6 +51,29 @@ The selected model is 13–256–256–128–4 with `tanh` hidden activations, A
 at 10, seed 42, and early stopping (maximum 120 epochs, patience 15).
 See [`results/data_efficiency_metrics.csv`](results/data_efficiency_metrics.csv)
 for overall and per-joint physical-unit metrics.
+
+## Second seed
+
+To estimate the seed variance, the same model was retrained with seed 7 on the
+same nested subsets (the subset seed stays 42, so only the initialisation and
+shuffling change):
+
+```bash
+python -m black_box_mlp.train_mlp --seed 7 --subset-seed 42 \
+    --output-dir black_box_mlp/results_seed7 --checkpoint-dir black_box_mlp/checkpoints_seed7
+```
+
+| Training data | Test RMSE (N·m), seed 42 / 7 | OOD RMSE (N·m), seed 42 / 7 |
+| ---: | ---: | ---: |
+| 10% | 0.0690 / 0.0978 | 0.511 / 0.520 |
+| 30% | 0.0496 / 0.0705 | 0.423 / 0.442 |
+| 50% | 0.0445 / 0.0763 | 0.432 / 0.434 |
+| 100% | 0.0440 / 0.0577 | 0.450 / 0.461 |
+
+Computed-torque tracking at 100% (mean over the main trajectories) is 5.3e-3 rad
+at seed 42 against 2.6e-2 rad at seed 7, so the MLP's in-range control accuracy
+is seed-sensitive. The OOD degradation is present at both seeds. The combined
+table is `evaluation_control/results/seed_variance.csv`.
 
 ## Results
 
