@@ -218,7 +218,7 @@ All runs use seed 42 checkpoints and the 100 % models unless a fraction is given
 | DeLaN@100% | 0.0147 / 0.0119 | 0.0250 / 0.0316 | 3.7e-3 / 3.6e-3 |
 | MLP@100% | 0.0440 / 0.0577 | 0.450 / 0.461 | 5.3e-3 / 2.6e-2 |
 
-DeLaN's one-step error stays in 0.011–0.032 N·m over all fractions and both splits, and its tracking in 3.6–3.7e-3 rad. The MLP moves by 31–71 % in one-step error and 4.8× in tracking, so its in-range control advantage over DeLaN is seed-dependent (1.4× at seed 42, 7× at seed 7), while it remains better than PD (5.1e-2) at both seeds. Rollouts were not repeated for seed 7.
+DeLaN's one-step error stays in 0.011–0.032 N·m over all fractions and both splits, and its tracking in 3.6–3.7e-3 rad. The MLP moves by 31–71 % in test one-step error (2–4 % OOD) and 4.8× in tracking, so its in-range control advantage over DeLaN is seed-dependent (1.4× at seed 42, 7× at seed 7), while it remains better than PD (5.1e-2) at both seeds. Rollouts were not repeated for seed 7.
 
 **Data efficiency** (`figures/data_efficiency.png`)
 

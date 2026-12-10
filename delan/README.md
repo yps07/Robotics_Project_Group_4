@@ -105,7 +105,7 @@ The model was retrained with seed 7 on the same nested subsets. One-step RMSE (N
 | 50 % | 0.0140 / 0.0113 | 0.0259 / 0.0268 |
 | 100 % | 0.0147 / 0.0119 | 0.0250 / 0.0316 |
 
-Computed-torque tracking at 100 % is 3.72e-3 / 3.56e-3 rad on the main trajectories and 1.02e-2 / 9.78e-3 on OOD. The seed moves the test error by at most 20 % and does not change any conclusion; the MLP's spread across the same seeds is several times larger (`evaluation_control/results/seed_variance.csv`).
+Computed-torque tracking at 100 % is 3.72e-3 / 3.56e-3 rad on the main trajectories and 1.02e-2 / 9.78e-3 on OOD. The seed moves the one-step error by at most about 25 % and does not change any conclusion; the MLP's spread across the same seeds is several times larger (`evaluation_control/results/seed_variance.csv`).
 
 ## 5. Interpretation
 
