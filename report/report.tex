@@ -1,0 +1,520 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{amsmath,amssymb,bm}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{multirow}
+\usepackage{adjustbox}
+\usepackage{float}
+\usepackage[font=small,labelfont=bf]{caption}
+\usepackage{xcolor}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+\usepackage{enumitem}
+\setlist{itemsep=2pt,topsep=3pt}
+\usepackage{fancyhdr}
+\pagestyle{fancy}\fancyhf{}
+\lhead{\small Robotics (ECE670/CSE633) -- Group 4}
+\rhead{\small DeLaN for Computed-Torque Tracking}
+\cfoot{\thepage}
+\graphicspath{{figures/}}
+
+\newcommand{\q}{\bm{q}}
+\newcommand{\qd}{\dot{\bm{q}}}
+\newcommand{\qdd}{\ddot{\bm{q}}}
+\newcommand{\tauv}{\bm{\tau}}
+\newcommand{\M}{\bm{M}}
+
+\begin{document}
+\sloppy
+
+%======================================================================== title
+\begin{titlepage}\thispagestyle{empty}
+\centering
+{\large Indraprastha Institute of Information Technology Delhi\par}
+\vspace{0.4cm}
+{\large Robotics (ECE670 / CSE633) --- Course Project\par}
+\vspace{1.6cm}
+{\LARGE\bfseries Deep Lagrangian Network for Computed-Torque Tracking of the \texttt{dm\_control} Manipulator Arm\par}
+\vspace{0.8cm}
+{\large Physics-Informed Learning for Robot Dynamics and Control\par}
+\vspace{1.0cm}
+\includegraphics[width=0.55\textwidth]{arm_render.png}\par
+\vspace{1.0cm}
+{\large\bfseries Group 4\par}
+\vspace{0.3cm}
+\begin{adjustbox}{max width=\textwidth}\begin{tabular}{llll}
+\toprule
+Name & Roll no. & E-mail & Workstream \\
+\midrule
+Parsh Jain & 2023368 & parsh23368@iiitd.ac.in & A: environment and dataset \\
+Pranav Prakash Kadam & 2023382 & pranav23382@iiitd.ac.in & B: analytical model \\
+Nischay Soni & 2023353 & nischay23353@iiitd.ac.in & C: black-box MLP \\
+Muffadal Alavi & 2023330 & muffadal23330@iiitd.ac.in & D: Deep Lagrangian Network \\
+Yash Priya Shastri & 2023609 & yash23609@iiitd.ac.in & E: evaluation and control \\
+\bottomrule
+\end{tabular}\end{adjustbox}\par
+\vspace{0.8cm}
+{\large Course Instructor: Dr.\ Sayan Basu Roy\par}
+\vfill
+{\large December 2026\par}
+\end{titlepage}
+
+%======================================================================== abstract
+\begin{abstract}
+\noindent
+We learn the inverse dynamics of the four-joint arm of the DeepMind Control Suite task \texttt{manipulator/bring\_ball} with a Deep Lagrangian Network (DeLaN). DeLaN writes the torque as $\tauv = \M(\q)\qdd + \bm{c}(\q,\qd) + \bm{g}(\q) + \bm{D}\qd$, with $\M = \bm{L}\bm{L}^\top + \varepsilon\bm{I}$ positive-definite by construction and $\bm{g} = \partial V/\partial\q$. We compare it with a black-box MLP trained on the same data and with the analytical Euler--Lagrange model built from the MuJoCo parameters, which matches \texttt{mj\_inverse} to $10^{-15}$\,N\,m. With 100\,\% of the data, DeLaN's one-step torque RMSE is 0.0147\,N\,m in-distribution and 0.0250\,N\,m out of distribution (OOD); the MLP's is 0.044 and 0.450\,N\,m. None of DeLaN's 720 two-second open-loop rollouts diverged. The MLP diverged in 31\,\% of in-distribution and 92\,\% of OOD rollouts. In computed-torque tracking of 10 reference trajectories in MuJoCo, the tracking RMSE is $1.0\times10^{-3}$\,rad (analytical), $3.7\times10^{-3}$ (DeLaN) and $5.3\times10^{-3}$ (MLP). On 4 OOD trajectories the MLP degrades to 0.20\,rad, worse than PD control with no model, while DeLaN reaches $1.0\times10^{-2}$\,rad. DeLaN's accuracy is almost unchanged from 10\,\% to 100\,\% of the training data, and all of the 112\,000 mass matrices we checked are positive-definite. We also show that on this damping-dominated arm the classic computed-torque law fails even with the exact model, and that a sampled-data variant fixes it.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+%======================================================================== 1
+\section{Introduction}
+Model-based controllers such as computed torque need an accurate inverse-dynamics model $\tauv = f(\q,\qd,\qdd)$. Deriving the model analytically (as in Assignment~2) requires every mass, inertia, friction and damping parameter of the robot. A neural network can instead learn $f$ from data, but a generic network ignores the structure of mechanics. It need not conserve energy, its implied mass matrix need not be symmetric or positive-definite, and nothing constrains its predictions outside the training data.
+
+Physics-informed learning puts the structure of the Euler--Lagrange equations into the network. The Deep Lagrangian Network (DeLaN) of Lutter et al.~\cite{lutter2019} learns the mass matrix through its Cholesky factor and the potential energy as a scalar network, and derives the Coriolis and gravity torques from them by automatic differentiation. Every prediction is therefore the inverse dynamics of some valid mechanical system.
+
+This project tests what that structure buys on a concrete robot, the four-joint planar arm of the \texttt{dm\_control}~\cite{dmcontrol} \texttt{manipulator} domain simulated in MuJoCo~\cite{mujoco}. We compare three models of the same system:
+\begin{itemize}
+\item an \textbf{analytical} Euler--Lagrange model built from the MuJoCo parameters (the reference);
+\item a \textbf{black-box MLP} trained on the same data with the same loss;
+\item a \textbf{DeLaN} with learned viscous damping.
+\end{itemize}
+We compare them on prediction (one-step torque error and multi-step rollouts against MuJoCo), data efficiency, generalisation outside the training range, physical consistency (positive-definite $\M$, energy conservation) and in a closed loop (computed-torque trajectory tracking and set-point regulation in MuJoCo).
+
+Section~\ref{sec:problem} states the problem precisely. Section~\ref{sec:method} describes the analytical model, the data, the networks and the evaluation protocol. Section~\ref{sec:results} reports the results, and Section~\ref{sec:conclusion} summarises them against the measures of success, discusses the limitations and relates the work to Assignments~2 and~3.
+
+%======================================================================== 2
+\section{Problem Statement}\label{sec:problem}
+
+\paragraph{Statement.} Learn the dynamics of the 4-joint planar arm of the \texttt{dm\_control} manipulator with a Deep Lagrangian Network that guarantees a positive-definite mass matrix. Compare it with a black-box MLP and with the analytical Euler--Lagrange model built from the MuJoCo parameters on prediction accuracy, data efficiency and generalisation. Use each model in a computed-torque controller for joint-space trajectory tracking and compare the tracking error.
+
+\paragraph{System.} \texttt{dm\_control} domain \texttt{manipulator}, task \texttt{bring\_ball}. The arm has four hinge joints, all rotating about the axis $[0,-1,0]$, so it moves in a vertical plane under gravity. The generalised coordinates are $\q = [q_\text{root}, q_\text{shoulder}, q_\text{elbow}, q_\text{wrist}]^\top$, and all four are actuated. The suite action $\bm{a}\in[-1,1]^4$ maps to joint torque through the actuator gear, $\tau_i = \text{gear}_i\, a_i$ (Table~\ref{tab:joints}). The gripper (finger and thumb hinges driven by a tendon) and the ball are not part of the arm dynamics. We remove them as described in Section~\ref{sec:data}, so the system studied is fully actuated and contact-free.
+
+\begin{table}[H]
+\centering
+\caption{Arm joints of \texttt{manipulator/bring\_ball} (read from the MuJoCo model).}\label{tab:joints}
+\begin{adjustbox}{max width=\textwidth}\begin{tabular}{lcccccc}
+\toprule
+Joint & Range (rad) & Gear $=\,|\tau|_{\max}$ (N\,m) & Damping (N\,m\,s/rad) & Link mass (kg) & $I_{yy}$ (kg\,m$^2$) & COM $z$ (m) \\
+\midrule
+\texttt{arm\_root}     & unlimited (wraps) & 12 & 2.0 & 0.1299 & $4.78\times10^{-4}$ & 0.090 \\
+\texttt{arm\_shoulder} & $\pm 2.79$ & 8 & 1.5 & 0.0784 & $2.02\times10^{-4}$ & 0.075 \\
+\texttt{arm\_elbow}    & $\pm 2.79$ & 4 & 1.0 & 0.0427 & $7.09\times10^{-5}$ & 0.060 \\
+\texttt{arm\_wrist}    & $\pm 2.44$ & 2 & 0.5 & 0.0311 & $4.96\times10^{-5}$ & 0.047 \\
+\bottomrule
+\end{tabular}\end{adjustbox}
+\end{table}
+
+\paragraph{What the network learns.} The inverse dynamics
+\begin{equation}
+\tauv = f(\q, \qd, \qdd), \qquad \q,\qd,\qdd,\tauv\in\mathbb{R}^4 .
+\end{equation}
+\textbf{Inputs:} $\q,\qd,\qdd$ of the four arm joints. \textbf{Outputs:} $\tauv$. DeLaN also outputs the mass matrix $\M(\q)$, the potential energy $V(\q)$ (hence $\bm{g}(\q)$) and the damping $\bm{D}$. Forward dynamics, needed for rollouts, is obtained by inverting $f$.
+
+\paragraph{Why the physics should help.} The Lagrangian structure restricts the hypothesis space to mechanically valid systems. The torque is affine in $\qdd$ with a symmetric positive-definite coefficient, the velocity terms are quadratic forms derived from $\M$, and gravity is a gradient field. We therefore expect (i) better data efficiency, (ii) better extrapolation, because the structure holds everywhere and not only where data were seen, (iii) a forward model that always exists and is unique ($\qdd = \M^{-1}(\cdots)$), so rollouts are well posed, and (iv) interpretable parameters that can be checked against MuJoCo.
+
+\paragraph{Measures of success.}
+\begin{enumerate}[label=\textbf{M\arabic*}]
+\item One-step torque error (RMSE, N\,m) on a held-out test set.
+\item Rollout position RMSE against MuJoCo at 0.5, 1 and 2\,s, and computed-torque tracking RMSE over 10 reference trajectories.
+\item Data efficiency: the same metrics with 10, 30, 50 and 100\,\% of the training data.
+\item Error outside the training range (OOD test split and OOD reference trajectories).
+\item Positive-definiteness of $\M(\q)$.
+\end{enumerate}
+
+%======================================================================== 3
+\section{Methodology}\label{sec:method}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{pipeline.png}
+\caption{Project pipeline. The analytical model is built from the MuJoCo parameters. The MLP and DeLaN are trained on the same simulated data. All three are evaluated with identical prediction and closed-loop experiments.}
+\label{fig:pipeline}
+\end{figure}
+
+The work was split into five workstreams (A--E, see the title page). The later workstreams only read the outputs of the earlier ones, and every model is evaluated through one shared interface (\texttt{evaluation\_control/models.py}).
+
+\subsection{Analytical Euler--Lagrange model}\label{sec:analytical}
+For a serial planar arm with link masses $m_i$, centre-of-mass positions $\bm{p}_{c,i}(\q)$, rotational inertias $I_i$ about the joint axis and absolute link angles $\theta_i = \sum_{j\le i} q_j$, the kinetic and potential energies are
+\begin{equation}
+T = \tfrac12 \qd^\top \M(\q)\qd,\qquad
+\M(\q) = \sum_{i=1}^4 \Big( m_i\, \bm{J}_{v,i}^\top \bm{J}_{v,i} + I_i\, \bm{J}_{\omega,i}^\top \bm{J}_{\omega,i} \Big), \qquad
+V(\q) = \sum_{i=1}^4 m_i\, g\, z_{c,i}(\q),
+\end{equation}
+where $\bm{J}_{v,i}=\partial\bm{p}_{c,i}/\partial\q$ and $\bm{J}_{\omega,i}$ selects the joints proximal to link $i$. The Euler--Lagrange equations with viscous joint damping $\bm{D}=\mathrm{diag}(2.0,1.5,1.0,0.5)$ give
+\begin{gather}
+\tauv = \M(\q)\qdd + \bm{C}(\q,\qd)\qd + \bm{g}(\q) + \bm{D}\qd, \label{eq:el}\\
+C_{kj} = \sum_i \tfrac12\Big(\tfrac{\partial M_{kj}}{\partial q_i} + \tfrac{\partial M_{ki}}{\partial q_j} - \tfrac{\partial M_{ij}}{\partial q_k}\Big)\dot q_i,\qquad
+\bm{g}(\q) = \tfrac{\partial V}{\partial \q}.
+\end{gather}
+Masses, centres of mass and inertias are read from the compiled MuJoCo model (\texttt{extract\_parameters.py}). The finger bodies are rigidly attached to the wrist and are lumped into the wrist link. The armature is zero for all four joints. We validated the model against \texttt{mujoco.mj\_inverse} along recorded trajectories (\texttt{validate\_analytical.py}); the maximum absolute error is $8.9\times10^{-16}$\,N\,m on every joint (Figure~\ref{fig:analytical}), so the model is exact to machine precision.
+
+\paragraph{A property that shapes the whole study.} The dynamics are \emph{damping-dominated and stiff}. The smallest eigenvalue of $\M$ is about $3\times10^{-5}$\,kg\,m$^2$ (condition number $\approx 730$), while the wrist damping is 0.5\,N\,m\,s/rad. The wrist time constant $M/D$ is therefore about $6\times10^{-5}$\,s, much shorter than the 10\,ms control period. In the data, the RMS torque contributions are about 2.4\,N\,m from damping (root), 0.6 inertial, 0.4 gravity and 0.01 Coriolis. This affects identifiability, rollout integration and controller design.
+
+\subsection{Data generation}\label{sec:data}
+\textbf{Contact-free arm model.} Inverse dynamics is only well defined for the four arm coordinates, so we derive a data model from the same MJCF (\texttt{dataset/environment.py}). The four gripper hinges are removed (the finger bodies stay rigidly attached to the wrist), the gripper tendon and actuator are removed, collision geoms are disabled and the ball is moved away. We record the contact count and require it to be zero.
+
+\textbf{Excitation and timing.} The physics step is 1\,ms and the control step 10\,ms (10 substeps). Each episode lasts 10\,s, and one sample $(\q,\qd,\qdd,\tauv)$ is stored per control step, with $\tauv$ taken from \texttt{qfrc\_actuator} and $\qdd$ from \texttt{qacc} after \texttt{physics.forward()}. Each episode uses one of three excitations: uniform random actions, multi-sines (0.1--1\,Hz) or chirps (0.05--2\,Hz), with action amplitude 0.35. Rows with $|\dot q|\ge10$\,rad/s are filtered out. No measurement noise is added, so the accelerations are exact.
+
+\textbf{Splits} (seed 42). Train: 20\,000 rows from 40 episodes. Validation: 2\,000 rows (10 episodes). Test: 2\,000 rows (10 episodes, same distribution). OOD: 2\,000 rows from 10 episodes with amplitude 0.65 and higher frequencies (multi-sine 0.75--2.5\,Hz, chirp up to 4\,Hz). Every OOD row has at least one component of $\q$, $\qd$ or $\qdd$ outside the training minimum/maximum. Nothing is rescaled or fabricated. The data-efficiency subsets are nested random subsets of 10/30/50/100\,\% of the training rows.
+
+\subsection{Black-box MLP baseline}
+The input is the 13-dimensional vector $[\sin q_\text{root}, \cos q_\text{root}, q_\text{shoulder}, q_\text{elbow}, q_\text{wrist}, \qd, \qdd]$; the root joint is unlimited, hence the sine/cosine. The architecture, 13--256--256--128--4 with $\tanh$, was chosen by a validation-only sweep over 5 configurations. Training: AdamW (learning rate $10^{-3}$, weight decay $10^{-4}$), MSE on torques normalised by the training standard deviation per joint, batch 256, gradient clipping 10, at most 120 epochs with early stopping (patience 15), seed 42 (and 7).
+
+\subsection{Deep Lagrangian Network}
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.92\textwidth]{delan_architecture.png}
+\caption{DeLaN architecture. Two networks on $[\sin\q,\cos\q]$ output the Cholesky factor $\bm{L}(\q)$ and the potential $V(\q)$. Coriolis and gravity torques follow by automatic differentiation, and four learned scalars give the viscous damping.}
+\label{fig:delan}
+\end{figure}
+DeLaN~\cite{lutter2019} (\texttt{delan/delan.py}) parametrises
+\begin{align}
+\M(\q) &= \bm{L}(\q)\bm{L}(\q)^\top + \varepsilon\bm{I}, \quad \bm{L}\ \text{lower-triangular with } L_{ii} = \mathrm{softplus}(\cdot)+\delta > 0, \\
+\bm{c}(\q,\qd) &= \dot{\M}\qd - \tfrac12 \frac{\partial}{\partial\q}\big(\qd^\top\M\qd\big), \qquad \dot\M = \sum_i \frac{\partial\M}{\partial q_i}\dot q_i, \\
+\bm{g}(\q) &= \frac{\partial V}{\partial \q}, \qquad \bm{D} = \mathrm{diag}\big(\mathrm{softplus}(\bm{d})\big) \succeq 0, \\
+\hat\tauv &= \M(\q)\qdd + \bm{c}(\q,\qd) + \bm{g}(\q) + \bm{D}\qd .
+\end{align}
+$\M$ is symmetric positive-definite for every input because the diagonal of $\bm{L}$ is strictly positive. $\partial\M/\partial\q$ is computed with \texttt{torch.func.jacfwd}, so nothing is derived by hand. A Lagrangian alone is conservative and cannot represent dissipation. Because damping dominates this plant, we add the learned non-negative diagonal $\bm{D}$. Without it the test RMSE is 1.49\,N\,m ($R^2=0.14$), against 0.0147 with it (ablation, Table~\ref{tab:onestep}).
+
+\textbf{Training.} Both networks have 128$\times$3 hidden units with $\tanh$; this was selected by a 16-configuration validation sweep over width/depth $\{64\times2,128\times2,128\times3,256\times3\}$, activation $\{\tanh,\mathrm{softplus}\}$ and weight decay $\{10^{-5},10^{-4}\}$. Only smooth activations are used, because second derivatives enter the dynamics. The loss is the same normalised torque MSE as the MLP's,
+\begin{equation}
+\mathcal{L} = \frac{1}{N}\sum_{n=1}^N \sum_{j=1}^4 \left(\frac{\hat\tau_{j}^{(n)} - \tau_j^{(n)}}{\sigma_j}\right)^2 ,
+\end{equation}
+so the structure is the only difference between the two networks. Training: Adam, learning rate $10^{-3}$ with cosine decay over at most 300 epochs, weight decay $10^{-5}$, batch 256, gradient clipping 10, early stopping with patience 40, float64. The four damping scalars use a $10\times$ learning rate without weight decay so that they converge on the 10\,\% subset. Seeds 42 and 7; the subsets are identical to the MLP's.
+
+\subsection{Multi-step rollouts against MuJoCo}
+For ground truth we generate 10 fresh contiguous 10\,s MuJoCo episodes per distribution (seeds 5150 and 6160) with the same excitation families as the dataset. From these we take 90 two-second windows per distribution with no joint-limit contact. Each model is driven by the recorded torques from the true initial state.
+
+\textbf{Integrator.} Because the wrist is stiff, explicit integration is unstable at any practical step size. Each step is implicit in velocity, as MuJoCo treats damping: solve $\mathrm{ID}(\q_n, \bm{v}_n + h\bm{a}, \bm{a}) = \tauv_n$ for $\bm{a}$ by Newton's method, then $\bm{v}_{n+1}=\bm{v}_n+h\bm{a}$ and $\q_{n+1}=\q_n+h\bm{v}_{n+1}$, with $h=10$\,ms. This uses only inverse dynamics, so the code is identical for all three models. The analytical model run through the same scheme measures the integration floor.
+
+For DeLaN, $\tauv$ is affine in $\qdd$ with an SPD coefficient, so the solve has a unique root. The MLP has no $\M$, so its forward dynamics is a numerical inversion: Newton with line search from three starting points, keeping the lowest residual. A rollout counts as diverged if it becomes non-finite or if $|\dot q|>50$\,rad/s. We report the RMSE over non-diverged rollouts together with the fraction that diverged, and a median per-rollout RMSE that counts diverged rollouts as $\infty$, so that excluding failures cannot flatter a model.
+
+\subsection{Reference trajectories and controllers}
+\textbf{References} (seed 2026, 5\,s each, closed-form $\q,\qd,\qdd$). The 10 \emph{main} trajectories (5 Fourier series and 5 quintic minimum-jerk moves) lie entirely inside the training range, at least 0.2\,rad inside the joint limits, and need at most 70\,\% of the torque limit. The 4 \emph{OOD} trajectories are faster Fourier and 6-waypoint minimum-jerk trajectories; only 8--67\,\% of their samples are inside the training range.
+
+\textbf{Computed torque} (as in Assignment~3). The outer loop is $\bm{a}_\text{cmd} = \qdd_\text{ref} + \bm{K}_d\dot{\bm{e}} + \bm{K}_p\,\mathrm{wrap}(\bm{e})$ with $\bm{e}=\q_\text{ref}-\q$, $\omega_n = 15$\,rad/s and $\zeta=1$ ($K_p=\omega_n^2$, $K_d=2\zeta\omega_n$). The loop runs at 100\,Hz with a zero-order hold, and the torque is clipped to the gear limits. Two inner laws are compared:
+\begin{align}
+\text{classic:}\quad &\tauv = \mathrm{ID}(\q,\qd,\bm{a}_\text{cmd}), \\
+\text{sampled (default):}\quad &\tauv = \mathrm{ID}(\q,\ \qd + \Delta t\,\bm{a}_\text{cmd},\ \bm{a}_\text{cmd}).
+\end{align}
+The sampled law accounts for the damping-dominated elbow and wrist. Within one 10\,ms hold their velocity settles almost at once ($M/D \ll \Delta t$), so under the classic law the inertial term changes the velocity by $(M/D)\,\bm{a}_\text{cmd}$ instead of $\Delta t\,\bm{a}_\text{cmd}$, and most of the feedback is lost. Evaluating the same inverse dynamics at the velocity the joint should reach by the end of the hold restores it. For inertia-dominated joints the sampled law reduces to the classic one.
+
+\textbf{Baseline controllers} (same gains in every case: $K_p = 2\,\text{gear}$, $K_d = 0.1\,\text{gear}$, $K_i = \text{gear}$, with anti-windup): P, PI, PD, PID, PD + gravity compensation $\bm{g}_\text{model}(\q)$, and PD + feedforward $\mathrm{ID}_\text{model}(\q_\text{ref},\qd_\text{ref},\qdd_\text{ref})$.
+
+\textbf{Stability.} The nominal computed-torque error dynamics are $\ddot{\bm{e}} + \bm{K}_d\dot{\bm{e}} + \bm{K}_p\bm{e} = 0$, with a double pole at $-15$\,rad/s. For PD with exact gravity compensation, $W = \tfrac12\qd^\top\M\qd + \tfrac12\bm{e}^\top\bm{K}_p\bm{e}$ gives $\dot W = -\qd^\top(\bm{D}+\bm{K}_d)\qd \le 0$ for a constant set point, using the skew-symmetry of $\dot\M - 2\bm{C}$. We test stability empirically with a set-point regulation experiment (initial errors of 0.2 and 0.8\,rad, three targets) and report the settling time (2\,\%), overshoot, steady-state error and decay rate.
+
+\subsection{Further metrics}
+\begin{itemize}
+\item \textbf{Positive-definiteness of $\M$:} on the test and OOD splits and on 10\,000 configurations drawn uniformly within the joint limits. For the MLP we use its implied mass matrix $\partial\tauv/\partial\qdd$.
+\item \textbf{Energy drift:} with damping removed and $\tauv=0$, total energy must be conserved. We integrate with RK4 at 1\,ms for 5\,s.
+\item \textbf{Identified parameters:} DeLaN's $\bm{D}$, $\bm{g}$ and $\M$ compared with the analytical values.
+\item \textbf{Computational cost:} the CPU time per single-state call.
+\end{itemize}
+
+%======================================================================== 4
+\section{Results}\label{sec:results}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{headline_results.png}
+\caption{Headline comparison at 100\,\% data, seed 42. (a) One-step torque RMSE. (b) Fraction of 2\,s open-loop rollouts that diverge. (c) Computed-torque tracking RMSE in MuJoCo; PD is the controller without a model. (d) Fraction of configurations, drawn uniformly within the joint limits, where $\M(\q)$ (or the MLP's $\partial\tau/\partial\ddot q$) is positive-definite.}
+\label{fig:headline}
+\end{figure}
+
+\subsection{Analytical model validation}
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{analytical_validation.png}
+\caption{Analytical Euler--Lagrange torques against MuJoCo's \texttt{mj\_inverse} along a recorded trajectory. The maximum error is $8.9\times10^{-16}$\,N\,m.}
+\label{fig:analytical}
+\end{figure}
+
+\subsection{One-step torque prediction (M1, M4)}
+\begin{table}[H]
+\centering
+\caption{One-step torque prediction error (N\,m) on the in-distribution test split and the OOD split. Seed 42.}\label{tab:onestep}
+\begin{adjustbox}{max width=\textwidth}\begin{tabular}{lcccc}
+\toprule
+Model & RMSE test & RMSE OOD & OOD/test & $R^2$ OOD \\
+\midrule
+Analytical & $1.7\times10^{-16}$ & $3.1\times10^{-16}$ & -- & 1.000 \\
+DeLaN @100\,\% & \textbf{0.0147} & \textbf{0.0250} & 1.7$\times$ & 0.9999 \\
+DeLaN without damping @100\,\% (ablation) & 1.488 & 3.082 & 2.1$\times$ & 0.095 \\
+MLP @100\,\% & 0.0440 & 0.4497 & 10.2$\times$ & 0.981 \\
+\bottomrule
+\end{tabular}\end{adjustbox}
+\end{table}
+In range, the MLP is about $3\times$ worse than DeLaN. Outside the training range it is $18\times$ worse. All learned models have $R^2>0.98$, so $R^2$ alone hides this gap; the error in N\,m shows it. The ablation confirms that the conservative Lagrangian alone cannot fit a damping-dominated arm.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.8\textwidth]{torque_scatter.png}
+\caption{Predicted against true torque, per joint, for DeLaN on the test and OOD splits.}
+\label{fig:scatter}
+\end{figure}
+
+\subsection{Data efficiency (M3)}
+\begin{table}[H]
+\centering
+\caption{Data efficiency (seed 42). Each fraction is a nested random subset of the 20\,000 training rows.}\label{tab:dataeff}
+\begin{adjustbox}{max width=\textwidth}\begin{tabular}{lcccc}
+\toprule
+Training data & 10\,\% & 30\,\% & 50\,\% & 100\,\% \\
+\midrule
+DeLaN one-step RMSE test / OOD (N\,m) & 0.0144 / 0.0261 & 0.0140 / 0.0249 & 0.0140 / 0.0259 & 0.0147 / 0.0250 \\
+MLP one-step RMSE test / OOD (N\,m) & 0.0690 / 0.511 & 0.0496 / 0.423 & 0.0445 / 0.432 & 0.0440 / 0.450 \\
+DeLaN tracking RMSE, main (rad) & $3.5\times10^{-3}$ & $3.6\times10^{-3}$ & $3.7\times10^{-3}$ & $3.7\times10^{-3}$ \\
+MLP tracking RMSE, main (rad) & $6.6\times10^{-2}$ & $8.1\times10^{-3}$ & $6.9\times10^{-3}$ & $5.3\times10^{-3}$ \\
+MLP rollouts diverged by 2\,s (in-dist.) & 68\,\% & 41\,\% & 43\,\% & 31\,\% \\
+DeLaN rollouts diverged by 2\,s (in-dist.) & 0\,\% & 0\,\% & 0\,\% & 0\,\% \\
+\bottomrule
+\end{tabular}\end{adjustbox}
+\end{table}
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\textwidth]{data_efficiency_combined.png}
+\caption{Data efficiency of DeLaN and the MLP: one-step torque error (left) and closed-loop tracking error (right) against the fraction of training data.}
+\label{fig:dataeff}
+\end{figure}
+DeLaN is flat from 10\,\% to 100\,\%. At 10\,\% data its closed-loop tracking is $19\times$ better than the MLP's. The MLP improves with data, but its OOD error does not improve monotonically. \emph{Caveat:} the subsets sample rows at random, so even the 10\,\% subset contains all 40 training episodes; adding data adds density along the same trajectories rather than new regions of state space.
+
+\subsection{Multi-step rollouts (M2, M4)}
+\begin{table}[H]
+\centering
+\caption{Open-loop rollouts under recorded torques: median per-rollout position RMSE (rad, diverged rollouts counted as $\infty$) at 0.5\,/\,1\,/\,2\,s, and the fraction diverged by 2\,s. 90 windows per distribution, 100\,\% data.}\label{tab:rollout}
+\begin{adjustbox}{max width=\textwidth}\begin{tabular}{lcccc}
+\toprule
+ & In-dist.\ 0.5 / 1 / 2\,s & Diverged & OOD 0.5 / 1 / 2\,s & Diverged \\
+\midrule
+Analytical (integration floor) & $2.1{\times}10^{-4}$ / $3.3{\times}10^{-4}$ / $3.7{\times}10^{-4}$ & 0\,\% & $1.2{\times}10^{-3}$ / $1.1{\times}10^{-3}$ / $1.2{\times}10^{-3}$ & 0\,\% \\
+DeLaN & $5.3{\times}10^{-3}$ / $6.6{\times}10^{-3}$ / $7.9{\times}10^{-3}$ & 0\,\% & $9.3{\times}10^{-3}$ / $9.8{\times}10^{-3}$ / $1.0{\times}10^{-2}$ & 0\,\% \\
+MLP & $2.2{\times}10^{-2}$ / $2.9{\times}10^{-2}$ / $5.1{\times}10^{-2}$ & 31\,\% & $\infty$ / $\infty$ / $\infty$ & 92\,\% \\
+\bottomrule
+\end{tabular}\end{adjustbox}
+\end{table}
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.49\textwidth]{rollout_error_test.png}\hfill
+\includegraphics[width=0.49\textwidth]{rollout_error_ood.png}
+\caption{Position RMSE against rollout time, over non-diverged rollouts, for in-distribution (left) and OOD (right) torques, for all models and data fractions.}
+\label{fig:rollout}
+\end{figure}
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{rollout_example_ood.png}
+\caption{An example 2\,s rollout under OOD torques. DeLaN follows MuJoCo, while the MLP diverges.}
+\label{fig:rolloutex}
+\end{figure}
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{rollout_demo_ood_frames.png}
+\caption{Frames from the rollout demo video (\texttt{rollout\_demo\_ood.mp4}) at $t=0.6$\,s and $t=2$\,s under OOD torques. The predicted joint angles of each model are replayed in MuJoCo; the faint arm is the MuJoCo ground truth. The MLP diverges at 0.97\,s.}
+\label{fig:rolloutframes}
+\end{figure}
+None of DeLaN's 720 rollouts (90 windows $\times$ 2 distributions $\times$ 4 fractions) diverged. The analytical model confirms that the integrator is sound, so the remaining error comes from the learned model. The MLP fails because forward dynamics needs $\qdd=f^{-1}(\q,\qd,\tauv)$, and its implied $\partial\tauv/\partial\qdd$ is neither symmetric nor positive-definite (Section~\ref{sec:pd}). The inverse can then have no root, several roots, or a spurious one. These failures are a property of the model, not of the solver.
+
+\subsection{Positive-definiteness of the mass matrix and identified parameters (M5)}\label{sec:pd}
+\begin{table}[H]
+\centering
+\caption{Mass-matrix properties. Uniform: 10\,000 configurations drawn uniformly within the joint limits. ``Rel.\ error'': median relative Frobenius error against the analytical $\M$.}\label{tab:pd}
+\begin{adjustbox}{max width=\textwidth}\begin{tabular}{lccccc}
+\toprule
+Model & PD, uniform & PD, test & median $\lambda_{\min}$ (test) & max rel.\ asymmetry & rel.\ error (test) \\
+\midrule
+Analytical & 100\,\% & 100\,\% & $3.2\times10^{-5}$ & $2\times10^{-16}$ & 0 \\
+DeLaN (10--100\,\%) & \textbf{100\,\%} & \textbf{100\,\%} & $2.3$--$2.5\times10^{-3}$ & 0 & 0.25--0.28 \\
+MLP $\partial\tau/\partial\ddot q$ (10--100\,\%) & 0.1--1.8\,\% & 0--10.6\,\% & $<0$ & $\approx1.4$ & 1.1--2.0 \\
+\bottomrule
+\end{tabular}\end{adjustbox}
+\end{table}
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.8\textwidth]{mass_matrix_pd.png}
+\caption{Positive-definiteness of the (implied) mass matrix for every model and data fraction.}
+\label{fig:pd}
+\end{figure}
+All 112\,000 DeLaN matrices checked (8 checkpoints, i.e.\ 4 fractions $\times$ 2 seeds, on test, OOD and uniform configurations) are positive-definite. The guarantee comes from the structure, not from training. The MLP's implied mass matrix is indefinite almost everywhere and strongly asymmetric.
+
+\textbf{Identified parameters} (100\,\% data). The damping is recovered to 0.1\,\%, with $\hat{\bm{D}} = (1.999, 1.500, 1.000, 0.501)$ against $(2.0, 1.5, 1.0, 0.5)$. Gravity is recovered to 6.8\,\% (test) and 2.6\,\% (OOD). $\M(\q)$ is recovered only to about 27\,\% (median relative Frobenius error). The small elbow and wrist inertias are over-estimated: they change the torque by only 0.01--0.03\,N\,m, the same order as the fit error, so the data barely identify them. Accurate torques do not imply an accurate mass matrix (Figure~\ref{fig:phys}).
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{physics_comparison.png}
+\caption{DeLaN's learned $\M(\q)$, $\bm{g}(\q)$ and $\bm{D}$ against the analytical model.}
+\label{fig:phys}
+\end{figure}
+
+\subsection{Energy drift}
+With damping removed and $\tauv=0$, RK4 at 1\,ms over 5\,s changes DeLaN's total energy by $1.7\times10^{-10}$ (relative, median over 8 test states; maximum $5.6\times10^{-10}$), and the analytical model's by $1.6\times10^{-6}$. Both drifts are integrator artefacts, because both models conserve energy in continuous time by construction. The analytical model drifts more because its true wrist inertia makes it much stiffer (condition number $\sim$900 against $\sim$10 for DeLaN's $\M$). No trajectory blew up (Figure~\ref{fig:energy}).
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.7\textwidth]{energy_drift.png}
+\caption{Relative energy drift of the unforced, undamped dynamics.}
+\label{fig:energy}
+\end{figure}
+
+\subsection{Computed-torque tracking in MuJoCo (M2, M3, M4)}
+\begin{table}[H]
+\centering
+\caption{Tracking RMSE (rad, mean over trajectories) in MuJoCo. Sampled computed-torque law unless stated; $\omega_n=15$\,rad/s; 100\,\% data. No run saturated the actuators on the main set.}\label{tab:tracking}
+\begin{adjustbox}{max width=\textwidth}\begin{tabular}{lccc}
+\toprule
+Controller & 10 main & 4 OOD & main, 0.1\,rad initial error \\
+\midrule
+CT, analytical & $1.0\times10^{-3}$ & $5.9\times10^{-3}$ & $1.27\times10^{-2}$ \\
+CT, DeLaN & $3.7\times10^{-3}$ & $\bm{1.0\times10^{-2}}$ & $1.33\times10^{-2}$ \\
+CT, MLP & $5.3\times10^{-3}$ & 0.20 & $1.42\times10^{-2}$ \\
+\midrule
+PD only (no model) & $5.1\times10^{-2}$ & 0.13 & $5.3\times10^{-2}$ \\
+P / PI / PID & $5.3 / 4.9 / 4.8\times10^{-2}$ & 0.137 / 0.139 / 0.128 & -- \\
+PD + gravity (any model) & $4.95\times10^{-2}$ & 0.125 & $5.1\times10^{-2}$ \\
+PD + feedforward: analytical / DeLaN / MLP & $0.37 / 1.2 / 1.5\times10^{-3}$ & $1.8 / 2.4 / 18\times10^{-3}$ & $\approx1.3\times10^{-2}$ \\
+\midrule
+Classic CT: analytical / DeLaN / MLP & 0.26 / 0.017 / 0.34 & 0.60 / 0.056 / 0.65 & -- \\
+\bottomrule
+\end{tabular}\end{adjustbox}
+\end{table}
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{tracking_rmse.png}
+\caption{Tracking RMSE for all controllers and data fractions, inside (left) and outside (right) the training range.}
+\label{fig:tracking}
+\end{figure}
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{tracking_traces_ood.png}
+\caption{Joint trajectories of computed-torque control on an OOD reference with the three models.}
+\label{fig:trackood}
+\end{figure}
+\begin{itemize}
+\item Computed torque needs only inverse dynamics, so the MLP's inversion problem does not arise. Inside the training range, all three models track about $10\times$ better than PD without a model.
+\item Outside the training range, the MLP degrades $38\times$ to 0.20\,rad, which is \emph{worse than PD with no model}. DeLaN degrades only $2.7\times$, consistent with its $1.7\times$ one-step degradation.
+\item Feedforward on the smooth reference is the strongest law with any good model. Gravity compensation barely changes PD on this arm, because gravity is small compared with the PD error torque.
+\item \textbf{The computed-torque law matters.} Under the classic law even the exact analytical model tracks at 0.26\,rad, $5\times$ worse than PD. The error grows from root to wrist as $M/D$ shrinks (0.07$\to$0.20$\to$0.25$\to$0.40\,rad), which is the signature of damping-dominated joints losing their feedback. DeLaN does better under the classic law (0.017\,rad) only because it over-estimates the tiny elbow and wrist inertias; under the sampled law the exact model is best.
+\end{itemize}
+
+\subsection{Set-point regulation}
+\begin{table}[H]
+\centering
+\caption{Set-point regulation (mean over the in-range targets and initial errors).}\label{tab:reg}
+\begin{adjustbox}{max width=\textwidth}\begin{tabular}{lcccc}
+\toprule
+Controller & Settling (s) & Overshoot (\%) & Steady-state error (rad) & Decay rate (1/s) \\
+\midrule
+CT analytical & 0.42 & 0 & $3.7\times10^{-15}$ & 10.4 \\
+CT DeLaN & 0.45 & 0 & $1.7\times10^{-3}$ & 9.2 \\
+CT MLP & 0.58 & 0 & $2.5\times10^{-3}$ & 8.7 \\
+PD only & 0.63 & 0 & $4.5\times10^{-3}$ & 6.2 \\
+PD + gravity (DeLaN) & 0.63 & 0 & $6.0\times10^{-4}$ & 6.2 \\
+PID & 2.61 & 6.0 & $1.1\times10^{-3}$ & 0.67 \\
+Classic CT analytical & does not settle in 6\,s & 514 & $9.0\times10^{-2}$ & 0.21 \\
+\bottomrule
+\end{tabular}\end{adjustbox}
+\end{table}
+Every controller converges (all decay rates are positive), so the closed loop is locally stable at the set point. DeLaN computed torque settles almost as fast as the exact model. PI and PID remove the gravity offset but are 3--6$\times$ slower and overshoot; gravity compensation removes the offset without slowing the loop (Figure~\ref{fig:reg}).
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{regulation_settling.png}
+\caption{Settling time of every controller in the set-point regulation experiment.}
+\label{fig:reg}
+\end{figure}
+
+\subsection{Second seed and computational cost}
+\begin{table}[H]
+\centering
+\caption{Left: seed variance at 100\,\% data. Right: CPU time per single-state call (ms).}\label{tab:seed}
+\begin{adjustbox}{max width=0.6\textwidth}\begin{tabular}{lccc}
+\toprule
+Seed 42 / 7 & 1-step test (N\,m) & 1-step OOD (N\,m) & Tracking main (rad) \\
+\midrule
+DeLaN & 0.0147 / 0.0119 & 0.0250 / 0.0316 & $3.7 / 3.6\times10^{-3}$ \\
+MLP & 0.0440 / 0.0577 & 0.450 / 0.461 & $5.3 / 25.6\times10^{-3}$ \\
+\bottomrule
+\end{tabular}\end{adjustbox}\hfill
+\begin{adjustbox}{max width=0.36\textwidth}\begin{tabular}{lccc}
+\toprule
+ & ID & Rollout step & CT step \\
+\midrule
+Analytical & 3.6 & 3.0 & 2.9 \\
+MLP & 0.17 & 20.5 & 0.22 \\
+DeLaN & 6.0 & 27.5 & 6.2 \\
+\bottomrule
+\end{tabular}\end{adjustbox}
+\end{table}
+DeLaN's results are stable across seeds. The MLP's are not: its in-range tracking changes by $4.8\times$ between seeds. The MLP is the cheapest per call. DeLaN pays for its autograd Jacobians but still fits within the 10\,ms control period (6.2\,ms per controller step).
+
+%======================================================================== 5
+\section{Conclusion}\label{sec:conclusion}
+
+\subsection{Measures of success}
+\begin{table}[H]
+\centering
+\caption{All five measures of success were evaluated. The values are for 100\,\% data, seed 42.}\label{tab:mos}
+\begin{tabularx}{\textwidth}{lXc}
+\toprule
+Measure & Outcome & Met \\
+\midrule
+M1 one-step error & DeLaN 0.0147\,N\,m against MLP 0.044 ($3\times$ better); analytical exact & \checkmark \\
+M2 rollouts / tracking & Rollouts: DeLaN 0\,\% diverged, $\le 10^{-2}$\,rad at 2\,s; MLP 31\,\% / 92\,\% diverged. Tracking over 10 references: $1.0/3.7/5.3\times10^{-3}$\,rad (analytical / DeLaN / MLP) & \checkmark \\
+M3 data efficiency & DeLaN flat over 10--100\,\%; MLP $19\times$ worse tracking at 10\,\% & \checkmark \\
+M4 outside training range & One-step OOD/test: DeLaN $1.7\times$, MLP $10\times$; OOD tracking 0.010 against 0.20\,rad & \checkmark \\
+M5 positive-definite $\M$ & DeLaN 100\,\% of 112\,000 matrices; MLP implied $\partial\tau/\partial\ddot q$ $<2\,\%$ & \checkmark \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Discussion}
+\textbf{When the physics prior helps.} The prior matters most (i) \emph{outside the training range}, where the Lagrangian structure still holds while a black box extrapolates arbitrarily, (ii) \emph{when the model is used as a simulator}, because a positive-definite $\M$ guarantees that forward dynamics exists and is unique, and (iii) \emph{with little data}. Inside the training range and with only inverse dynamics needed (computed torque), a black box is competitive, but its result depends strongly on the seed.
+
+\textbf{Failure cases and limitations.}
+\begin{itemize}
+\item Accurate torques do not imply accurate physics. DeLaN's $\M$ is about 27\,\% off because the elbow and wrist inertias are barely excited by the data.
+\item A pure Lagrangian cannot model dissipation; the damping term was essential.
+\item The classic computed-torque law fails on this damping-dominated plant even with the exact model; the controller must take the sampling into account.
+\item Scope: contact-free arm only (no gripper or ball), no measurement noise (exact accelerations), two seeds, one MLP architecture, and a flat data-efficiency curve that is partly an artefact of row-level subsampling. The rollout integrator ($h=10$\,ms) sets an error floor of about $10^{-3}$\,rad at 2\,s.
+\end{itemize}
+
+\textbf{Relation to Assignments 2 and 3.} The analytical model is the Euler--Lagrange derivation of Assignment~2 applied to this arm, with parameters from MuJoCo instead of a URDF, and validated against \texttt{mj\_inverse} to machine precision. The tracking controller is the computed-torque law of Assignment~3. This project shows that the textbook law has to be adapted to the sampling period when the joints are damping-dominated, and that a learned structured model can stand in for the derived one with a modest loss of accuracy.
+
+\textbf{Future work.} Training on noisy measurements with velocities and accelerations estimated by finite differences; subsets that drop whole episodes; including the gripper and contacts; model-predictive control, which needs forward dynamics and would make DeLaN's advantage over the MLP even larger.
+
+\subsection{Summary}
+Building the Euler--Lagrange structure into the network gave a model that is 3--18$\times$ more accurate than an equally trained black box, stable as a simulator in every rollout, insensitive to the amount of training data and to the seed, and physically consistent by construction. In computed-torque control it tracks within $4\times$ of the exact model and stays usable outside the training range, where the black box becomes worse than having no model.
+
+%======================================================================== refs
+\begin{thebibliography}{9}
+\bibitem{lutter2019} M.~Lutter, C.~Ritter and J.~Peters, ``Deep Lagrangian Networks: Using Physics as Model Prior for Deep Learning,'' \emph{International Conference on Learning Representations (ICLR)}, 2019.
+\bibitem{dmcontrol} S.~Tunyasuvunakool et al., ``dm\_control: Software and tasks for continuous control,'' \emph{Software Impacts}, vol.~6, 2020.
+\bibitem{mujoco} E.~Todorov, T.~Erez and Y.~Tassa, ``MuJoCo: A physics engine for model-based control,'' \emph{IEEE/RSJ IROS}, 2012.
+\bibitem{spong} M.~W.~Spong, S.~Hutchinson and M.~Vidyasagar, \emph{Robot Modeling and Control}, Wiley, 2006.
+\bibitem{pytorch} A.~Paszke et al., ``PyTorch: An imperative style, high-performance deep learning library,'' \emph{NeurIPS}, 2019.
+\end{thebibliography}
+
+%======================================================================== appendix
+\appendix
+\section{Reproducing the results}
+All commands are run from the repository root with Python 3.11--3.12 and \texttt{pip install -r requirements.txt}. Everything is seeded (data 42, rollout ground truth 5150/6160, trajectories 2026, models 42 and 7). The trained weights are included, so the evaluation can be re-run without retraining.
+\begin{center}
+\small
+\begin{adjustbox}{max width=\textwidth}\begin{tabular}{ll}
+\toprule
+Command & Produces \\
+\midrule
+\texttt{python -m dataset.collect\_data} & dataset splits \\
+\texttt{python analytical\_euler\_lagrange/validate\_analytical.py} & Fig.~\ref{fig:analytical} \\
+\texttt{python -m black\_box\_mlp.train\_mlp} & MLP checkpoints and metrics \\
+\texttt{bash delan/run\_experiments.sh} & DeLaN checkpoints, Figs.~\ref{fig:scatter}, \ref{fig:phys} \\
+\texttt{python -m evaluation\_control.rollout} & Table~\ref{tab:rollout}, Figs.~\ref{fig:rollout}, \ref{fig:rolloutex} \\
+\texttt{python -m evaluation\_control.tracking\_experiment --video} & Table~\ref{tab:tracking}, Figs.~\ref{fig:tracking}, \ref{fig:trackood}, demo videos \\
+\texttt{python -m evaluation\_control.regulation\_experiment} & Table~\ref{tab:reg}, Fig.~\ref{fig:reg} \\
+\texttt{python -m evaluation\_control.energy\_drift} & Fig.~\ref{fig:energy} \\
+\texttt{python -m evaluation\_control.evaluate} & Tables~\ref{tab:onestep}, \ref{tab:pd}, \ref{tab:seed}, Fig.~\ref{fig:pd} \\
+\texttt{python -m evaluation\_control.rollout\_video} & rollout demo videos, arm render \\
+\texttt{python report/make\_figures.py} & Figs.~\ref{fig:pipeline}, \ref{fig:delan}, \ref{fig:headline}, \ref{fig:dataeff} \\
+\bottomrule
+\end{tabular}\end{adjustbox}
+\end{center}
+
+\end{document}

@@ -53,7 +53,11 @@ Robotics_Project_Group_4/
 ├── analytical_euler_lagrange/     Workstream B: analytical model + validation
 ├── black_box_mlp/                 Workstream C: MLP baseline (README inside)
 ├── delan/                         Workstream D: Deep Lagrangian Network (README inside)
-└── evaluation_control/            Workstream E: rollouts, computed torque, combined evaluation (README inside)
+├── evaluation_control/            Workstream E: rollouts, computed torque, combined evaluation (README inside)
+├── report/                        report.tex, report.pdf, figures/, make_figures.py
+├── demo/                          demo videos, live-demo runbook (README inside), make_demo_video.py
+├── ppt/                           slides.md (all slide content) and images/ for the presentation
+└── minutes_of_meetings/           template for the minutes of meetings
 ```
 
 Each workstream folder is self-contained and has its own results. Later workstreams only *read* earlier ones; nothing in A–D is modified by E.
@@ -340,6 +344,7 @@ Each workstream's own README lists its individual steps and outputs. The Workstr
 | `python -m evaluation_control.regulation_experiment` (`--quick`) | `regulation_metrics.csv`, `regulation_summary.csv`, `regulation_traces.npz`, `regulation_decay.png`, `regulation_settling.png` |
 | `python -m evaluation_control.energy_drift` | `energy_drift.csv`, `energy_drift_curves.npz`, `energy_drift.png` |
 | `python -m evaluation_control.seed_variance` | `seed_variance.csv` (needs the seed-7 checkpoints) |
+| `python -m evaluation_control.rollout_video` | `rollout_demo{,_ood}.mp4/.gif`, `figures/rollout_demo*_frames.png`, `figures/arm_render.png` |
 | `python -m evaluation_control.evaluate` | `summary.md`, `one_step_errors.csv`, `mass_matrix_pd.csv`, `timing.csv`, `data_efficiency.png`, `mass_matrix_pd.png` |
 
 Everything is seeded (data 42, rollout ground truth 5150/6160, trajectories 2026, model seeds 42 and 7), so a rerun reproduces the reported numbers. Checkpoints for all models are included in the repository folders, so Workstream E can be re-run without retraining.
@@ -347,6 +352,13 @@ Everything is seeded (data 42, rollout ground truth 5150/6160, trajectories 2026
 ## 8. Demo videos
 
 - **Demo videos:** `evaluation_control/results/tracking_demo.mp4` (main trajectory) and `tracking_demo_ood.mp4` (OOD trajectory) show the analytical, MLP and DeLaN controllers tracking the same reference in MuJoCo.
+- **Rollout videos:** `evaluation_control/results/rollout_demo.mp4` and `rollout_demo_ood.mp4` show 2 s open-loop rollouts of DeLaN and the MLP next to MuJoCo under the same recorded torques (`python -m evaluation_control.rollout_video`). In the OOD clip the MLP diverges at 0.97 s.
+- **Submission video:** `demo/demo_video.mp4` (46 s) combines all four clips (`python demo/make_demo_video.py`). The live-demo runbook is in [demo/README.md](demo/README.md).
+
+## Report and slides
+
+- `report/report.pdf`, built from `report/report.tex` with any LaTeX engine (we used Tectonic: `tectonic report/report.tex`). The extra figures come from `python report/make_figures.py`, which reads only the result CSVs.
+- `ppt/slides.md` holds the content of every slide (text, tables, equations, speaker notes). `ppt/images/` holds every figure it references.
 
 ## 9. Limitations
 
