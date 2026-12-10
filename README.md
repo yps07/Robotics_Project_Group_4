@@ -72,7 +72,7 @@ Pinned: `dm_control 1.0.52`, `mujoco 4.0.1`, `numpy 2.4.6`, `torch 2.15.0`, `mat
 
 On a machine without a display, set `MUJOCO_GL=egl` for rendering. If a sourced ROS installation injects pytest plugins, prefix pytest with `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`.
 
-Quick check that everything works (33 tests: 15 for DeLaN, 18 for Workstream E):
+Quick check that everything works (35 tests: 15 for DeLaN, 20 for Workstream E):
 
 ```bash
 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest -q evaluation_control delan
@@ -165,7 +165,9 @@ Workstream E ([evaluation_control/](evaluation_control/README.md)) puts all mode
 
 The sampled law exists because the elbow and wrist are damping-dominated (M/D of about 1e-3 and 6e-5 s against a 10 ms hold). Within one hold their velocity settles almost immediately, so the classic law's inertial term changes the velocity by `(M/D)·a_cmd` rather than `Δt·a_cmd` and the feedback is largely lost. Evaluating the same inverse dynamics at the velocity the joint should reach by the end of the step fixes this, and reduces to the classic law for inertia-dominated joints.
 
-**Other metrics.** One-step torque error (recomputed and cross-checked against the CSVs of Members 3 and 4), positive-definiteness and accuracy of `M(q)`, timing, tracking RMSE (overall and per joint), max error, velocity RMSE, torque RMS and saturation.
+**Setpoint regulation** (`regulation_experiment.py`). A constant reference (a fixed target) instead of a trajectory, started from 0.2 and 0.8 rad initial errors, on two in-range targets and one near the joint limits. For every controller it measures the settling time, overshoot, steady-state error and error decay rate (the dominant closed-loop eigenvalue). The stability argument (closed-loop error dynamics, Lyapunov function) is in [evaluation_control/README.md](evaluation_control/README.md) §5.
+
+**Other metrics.** One-step torque error (recomputed and cross-checked against the CSVs of Members 3 and 4), positive-definiteness and accuracy of `M(q)`, timing, tracking RMSE (overall and per joint), max error, velocity RMSE, torque RMS and saturation, plus the regulation settling time, overshoot, steady-state error and decay rate.
 
 ## 6. Results and analysis
 
@@ -261,7 +263,23 @@ DeLaN's 56 000 checked matrices were all positive-definite, Cholesky succeeded o
 
 All fit inside the 10 ms control period for computed torque: the controller step is 2.7–5.9 ms, while the implicit rollout step (19.7–28.0 ms) is used offline for simulation. Absolute times vary by machine (`timing.csv`); the ordering is stable. The MLP is cheapest per call; DeLaN pays for the autograd Jacobians that give it its structure.
 
-### 6.8 Key takeaways
+### 6.8 Reaching a point: stability and settling
+
+With a constant target (`evaluation_control/regulation_experiment.py`), every controller reaches and holds the point. The nominal computed-torque error dynamics are `ë + K_d ė + K_p e = 0`, with poles at −15 rad/s (double) for ω_n = 15, ζ = 1; for the PD family the linearised dynamics have positive-definite `M`, `D + K_d` and `K_p`, hence all poles in the left half-plane, and with exact gravity compensation `V = ½q̇ᵀMq̇ + ½eᵀK_p e` has `V̇ = −q̇ᵀ(D + K_d)q̇ ≤ 0`. The sampled implementation is what the experiment measures.
+
+| Controller (main targets) | Settling (s) | Overshoot (%) | Steady-state error (rad) | Decay rate (1/s) |
+|---|---|---|---|---|
+| Analytical CT | 0.42 | 0 | 3.7e-15 | 10.4 |
+| DeLaN CT | 0.45 | 0 | 1.7e-3 | 9.2 |
+| MLP CT | 0.58 | 0 | 2.5e-3 | 8.7 |
+| PD only | 0.63 | 0 | 4.5e-3 | 6.1 |
+| PID | 2.61 | 6.0 | 1.1e-3 | 0.67 |
+| PD + gravity, DeLaN | 0.63 | 0 | 6.0e-4 | 6.2 |
+| Classic CT, analytical | – | 514 | 9.0e-2 | 0.21 |
+
+All decay rates are positive, so every controller is locally stable at the point. DeLaN is flat across data fractions (0.45 s, 1.7e-3 rad); the MLP improves with data (0.76 → 0.58 s). P and PD leave the same gravity offset (4.5e-3 rad); PI/PID remove it but are 3–6× slower with 5–6 % overshoot. Gravity compensation removes it without slowing the loop. Classic CT with the exact model does not settle within 6 s (514 % overshoot), the same sampled-data failure as in tracking.
+
+### 6.9 Key takeaways
 
 1. **Structure makes the learned model usable as a simulator.** DeLaN never diverged (0 of 720 rollouts); the MLP diverged in 31–68 % of in-range and 92–100 % of OOD rollouts.
 2. **Inside the training range, a black box is enough for control.** The MLP's computed-torque tracking is within 1.5× of DeLaN's.
@@ -270,6 +288,7 @@ All fit inside the 10 ms control period for computed torque: the controller step
 5. **Positive-definite `M` is guaranteed for DeLaN, not for the MLP** (100 % vs under 2 % in general).
 6. **Accurate torque does not imply accurate physics.** DeLaN's torque error is tiny, yet its `M(q)` is about 33 % off, because elbow/wrist inertia is barely excited. The structure keeps it well-posed; the data limit its accuracy.
 7. **Controller design depends on the plant.** The classic computed-torque law fails even with a perfect model on this damping-dominated arm; the sampled law fixes it.
+8. **The closed loop is stable at a point, but the law still matters.** Every controller converges (positive decay rate), yet classic CT with the exact model overshoots 514 % and does not settle in 6 s, and only gravity compensation or integral action removes the steady-state offset without slowing the loop.
 
 ## 7. Reproducing everything
 
@@ -289,7 +308,7 @@ python -m black_box_mlp.train_mlp         # 10/30/50/100 % training + test/OOD m
 # Workstream D: DeLaN (about 40 min including the sweep)
 bash delan/run_experiments.sh             # add --skip-tuning to skip the sweep
 
-# Workstream E: rollouts, tracking, combined evaluation (about 15–20 min)
+# Workstream E: rollouts, tracking, regulation, combined evaluation (about 20 min)
 bash evaluation_control/run_all.sh --video
 ```
 
@@ -300,6 +319,7 @@ Each workstream's own README lists its individual steps and outputs. The Workstr
 | `python -m evaluation_control.trajectories` | `trajectories_{main,ood}.npz`, `reference_trajectories_*.png` |
 | `python -m evaluation_control.rollout` (`--quick`, `--substeps 10`) | `rollout_metrics.csv`, `rollout_error_{test,ood}.png`, `rollout_example_*.png` |
 | `python -m evaluation_control.tracking_experiment` (`--video`, `--offset 0.1`, `--quick`) | `tracking_metrics.csv`, `tracking_summary.csv`, `tracking_rmse.png`, `tracking_traces_*.png`, demo videos |
+| `python -m evaluation_control.regulation_experiment` (`--quick`) | `regulation_metrics.csv`, `regulation_summary.csv`, `regulation_traces.npz`, `regulation_decay.png`, `regulation_settling.png` |
 | `python -m evaluation_control.evaluate` | `summary.md`, `one_step_errors.csv`, `mass_matrix_pd.csv`, `timing.csv`, `data_efficiency.png`, `mass_matrix_pd.png` |
 
 Everything is seeded (data 42, rollout ground truth 5150/6160, trajectories 2026, models 42), so a rerun reproduces the reported numbers. Checkpoints for all models are included in the repository folders, so Workstream E can be re-run without retraining.

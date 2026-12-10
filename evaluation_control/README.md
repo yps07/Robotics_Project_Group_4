@@ -86,7 +86,7 @@ pushes the same way) and is capped so it alone cannot exceed the actuator limit.
 and PD + feedforward use the same Kp and Kd, so the only difference from PD is the model
 term: they run for the three main models (analytical, MLP@100 %, DeLaN@100 %), like the
 classic law. All of them use the same metrics as the computed-torque runs; their numbers
-are in `tracking_summary.csv` and in §5.
+are in `tracking_summary.csv` and in §6.
 
 **Why the sampled variant is needed**
 - The elbow and wrist are damping-dominated: M/D ≈ 10⁻³ s and 6·10⁻⁵ s, against a 10 ms hold.
@@ -96,7 +96,40 @@ are in `tracking_summary.csv` and in §5.
 
 The experiment runs every model at every data fraction, the classic variant, the P/PI/PD/PID family, PD + gravity, PD + feedforward and PD only, on all 14 trajectories. `--quick` loads only the main models and skips the model-based PD variants. It also has a robustness run with a 0.1 rad initial error (`--offset 0.1`).
 
-## 5. Results
+## 5. Setpoint regulation: reaching and holding a point
+
+Tracking a moving reference is one thing; stabilising at a fixed point is the more basic
+guarantee. `regulation_experiment.py` asks every controller from `build_controllers` to
+reach and hold a constant target from a small and a large initial position error (0.2 and
+0.8 rad in norm), on two targets inside the training range and one near the joint limits
+(outside it). The arm runs for 6 s at 100 Hz in MuJoCo.
+
+Per scenario it measures the settling time (to 2 % of the initial error), the per-joint
+overshoot, the RMS steady-state error over the last 0.5 s, the decay rate of the error
+(the dominant closed-loop eigenvalue estimate), the final speed and the saturation
+fraction.
+
+### Why it should be stable
+
+- **Nominal computed torque is exact.** With `τ = M(q) a + c + g + Dq̇` and
+  `a = q̈_ref + Kd ė + Kp e`, the plant equation gives `ë + Kd ė + Kp e = 0`. With
+  `Kp = ωn² I` and `Kd = 2ζωn I` the poles are `−ζωn ± jωn√(1−ζ²)`, i.e. `−15 rad/s`
+  (double) for `ωn = 15, ζ = 1`: asymptotically (exponentially) stable.
+- **The PD family.** Linearising at the target with `M = M(q*) ≻ 0` gives
+  `M ë + (D + Kd) ė + Kp e = 0` (plus a constant gravity term if it is not compensated).
+  All three matrices are positive-definite, so every pole has a negative real part. The
+  gravity term shifts the equilibrium: that is the steady-state error measured below.
+  Integral action removes it, adding a slow pole (the experiment shows the cost).
+- **Lyapunov view.** For PD + exact gravity compensation,
+  `V = ½ q̇ᵀM q̇ + ½ eᵀKp e` gives `V̇ = −q̇ᵀ(D + Kd)q̇ ≤ 0` (using that `Ṁ − 2C` is
+  skew-symmetric), so LaSalle yields `e → 0, q̇ → 0`. DeLaN's `M ≻ 0` by construction, so
+  the argument applies to it; the MLP has no such guarantee and is judged only empirically.
+- **Sampled data.** The controller runs at 100 Hz with a zero-order hold, so the guarantee
+  is for the sampled map, not the continuous one. The measured decay rate is the spectral
+  abscissa of that sampled closed loop, which is why the experiment is the decisive check
+  (the same sampled-data effect as in §4).
+
+## 6. Results
 
 The full tables are in [`results/summary.md`](results/summary.md).
 
@@ -146,6 +179,27 @@ All runs use seed 42 checkpoints and the 100 % models unless a fraction is given
 - Reference feedforward is the strongest law here: with the exact model 3.7e-4 rad, better than sampled computed torque (1.0e-3), because the feedforward is evaluated on the smooth reference instead of the measured state. DeLaN's is close (1.2e-3); the MLP's degrades 12× OOD (1.8e-2), though far less than its computed torque (0.20 rad).
 - With a 0.1 rad initial error every family is dominated by the transient: about 1.3e-2 rad for feedforward and computed torque, about 5e-2 for pure feedback.
 
+**Setpoint regulation** (`regulation_summary.csv`; 6 s, mean over the 4 main scenarios)
+
+| Controller | Settling (s) | Overshoot (%) | Steady-state error (rad) | Decay rate (1/s) |
+|---|---|---|---|---|
+| analytical CT | 0.42 | 0 | 3.7e-15 | 10.4 |
+| DeLaN@100% CT | 0.45 | 0 | 1.7e-3 | 9.2 |
+| MLP@100% CT | 0.58 | 0 | 2.5e-3 | 8.7 |
+| P only | 0.44 | 0 | 4.5e-3 | 8.9 |
+| PD only | 0.63 | 0 | 4.5e-3 | 6.1 |
+| PI | 2.01 | 4.7 | 7.5e-4 | 0.84 |
+| PID | 2.61 | 6.0 | 1.1e-3 | 0.67 |
+| PD + gravity: analytical / DeLaN / MLP | 0.63 | 0 | 6e-15 / 6.0e-4 / 9.2e-4 | 6.2 |
+| PD + feedforward: analytical / DeLaN / MLP | 0.63 | 0 | 6e-15 / 6.1e-4 / 9.4e-4 | 6.2 |
+| classic CT: analytical / DeLaN / MLP | – / 0.97 / 2.33 | 514 / 15 / 44 | 9.0e-2 / 5.5e-3 / 1.7e-2 | 0.21 / 2.4 / 1.7 |
+
+- Every controller has a positive decay rate, so all are locally stable at the point. The exact sampled CT is fastest; DeLaN (0.45 s, 1.7e-3 rad) is flat across all data fractions, while the MLP improves with data (0.76 s at 10 % to 0.58 s at 100 %).
+- P and PD leave the same gravity offset (4.5e-3 rad): at rest the derivative term vanishes. PI and PID remove it, but are 3–6× slower and overshoot 5–6 %.
+- Adding gravity compensation removes the offset without slowing the PD loop; DeLaN's gravity leaves 6.0e-4 rad, the MLP's 9.2e-4.
+- Classic CT with the exact model does not settle within 6 s (514 % overshoot): the same sampled-data failure as in tracking.
+- Near the joint limits the MLP computed torque degrades to 5.4e-2 rad with 97 % overshoot, while DeLaN stays at 7.5e-3 rad.
+
 **Data efficiency** (`figures/data_efficiency.png`)
 
 | | 10 % | 30 % | 50 % | 100 % |
@@ -186,7 +240,7 @@ On the test states the MLP's implied mass matrix is positive-definite at only 0�
 
    The controller step fits well within the 10 ms control period; the implicit rollout step is used offline for simulation. Absolute times vary by machine (`timing.csv`).
 
-## 6. Reproducing
+## 7. Reproducing
 
 From the repository root, with the project environment:
 
@@ -202,8 +256,9 @@ Individual steps, and the figures each produces in `results/figures/`:
 | `python -m evaluation_control.trajectories` | `trajectories_{main,ood}.npz`, `reference_trajectories_*.png` |
 | `python -m evaluation_control.rollout` (`--quick` for main models only, `--substeps 10` for h = 1 ms) | `rollout_metrics.csv`, `rollout_error_{test,ood}.png`, `rollout_example_{test,ood}.png` |
 | `python -m evaluation_control.tracking_experiment [--video] [--offset 0.1] [--quick]` | `tracking_metrics.csv`, `tracking_summary.csv`, `tracking_rmse.png`, `tracking_traces_*.png`, `tracking_demo.mp4`, `tracking_demo_ood.mp4` |
+| `python -m evaluation_control.regulation_experiment [--quick]` | `regulation_metrics.csv`, `regulation_summary.csv`, `regulation_traces.npz`, `regulation_decay.png`, `regulation_settling.png` |
 | `python -m evaluation_control.evaluate` | `summary.md`, `one_step_errors.csv`, `mass_matrix_pd.csv`, `timing.csv`, `data_efficiency.png`, `mass_matrix_pd.png` |
-| `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest -q evaluation_control/test_evaluation.py` | 18 tests (below) |
+| `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest -q evaluation_control/test_evaluation.py` | 20 tests (below) |
 
 Set `MUJOCO_GL=egl` on a headless Linux machine; `run_all.sh` does this there, while Windows uses GLFW by default. `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1` is only needed when a sourced ROS installation injects pytest plugins.
 
@@ -219,8 +274,9 @@ Set `MUJOCO_GL=egl` on a headless Linux machine; `run_all.sh` does this there, w
 - analytical computed torque tracks below 3e-3 rad, and the classic law is more than 5× worse
 - the P/PI/PD/PID family is bounded and its integral cannot wind up
 - PD + gravity equals the analytical g(q), and PD + feedforward equals the reference inverse dynamics
+- the regulation metrics recover a known exponential decay rate and settling time, and analytical computed torque reaches a target point
 
-## 7. Files
+## 8. Files
 
 | File | Purpose |
 |---|---|
@@ -230,6 +286,7 @@ Set `MUJOCO_GL=egl` on a headless Linux machine; `run_all.sh` does this there, w
 | `trajectories.py` | reference trajectories with feasibility and training-range checks |
 | `computed_torque.py` | computed-torque (`sampled`/`classic`) and PD controllers |
 | `tracking_experiment.py` | closed-loop experiments in MuJoCo, metrics, plots, demo video |
+| `regulation_experiment.py` | setpoint regulation: settling, overshoot, steady-state error, decay rate for every controller |
 | `evaluate.py` | combined one-step, rollout, tracking, data-efficiency, mass-matrix and timing tables |
 | `test_evaluation.py` | tests |
 | `run_all.sh` | full pipeline |

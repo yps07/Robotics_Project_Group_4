@@ -205,3 +205,33 @@ def test_pd_with_feedforward_reduces_to_reference_inverse_dynamics(analytical, t
     q, qd, qdd = (x[0] for x in test_rows[:3])
     _, raw = PDWithModelController(analytical, "feedforward").command(q, qd, q, qd, qdd)
     np.testing.assert_allclose(raw[0], analytical.inverse_dynamics(q, qd, qdd), atol=1e-9)
+
+
+# ---------------------------------------------------------------- setpoint regulation
+
+def test_regulation_metrics_settling_and_decay():
+    """On a known exponential decay exp(-10 t) the metrics recover the rate and settling time."""
+    from evaluation_control.common import CONTROL_DT
+    from evaluation_control.regulation_experiment import regulation_metrics
+    T = 400
+    t = np.arange(T + 1) * CONTROL_DT
+    q = np.zeros((1, T + 1, 4))
+    q[0, :, 0] = np.exp(-10 * t)
+    log = {"q": q, "qd": np.zeros_like(q), "tau": np.zeros((1, T, 4)), "tau_raw": np.zeros((1, T, 4))}
+    ref = {"scenario": np.array(["s"]), "set": np.array(["main"]),
+           "q_target": np.zeros((1, 4)), "q0": np.ones((1, 4))}
+    r = regulation_metrics(log, ref)[0]
+    assert r["ss_error_rad"] < 1e-3
+    assert 0.3 < r["settling_time_s"] < 0.6
+    assert abs(r["decay_rate_1_s"] - 10) < 0.5
+
+
+def test_regulation_analytical_computed_torque_reaches_target(analytical):
+    from evaluation_control.computed_torque import ComputedTorqueController
+    from evaluation_control.regulation_experiment import run_regulation, scenarios
+    ref = scenarios()
+    i = int(np.flatnonzero(ref["set"] == "main")[0])
+    one = {k: v[[i]] for k, v in ref.items()}
+    log = run_regulation(ComputedTorqueController(analytical), one, seconds=1.0)
+    assert np.abs(log["q"][0, -1] - one["q_target"][0]).max() < 5e-3
+    assert np.abs(log["qd"][0, -1]).max() < 0.1
